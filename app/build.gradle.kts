@@ -1,3 +1,4 @@
+import java.security.SecureRandom
 import java.util.Properties
 
 plugins {
@@ -31,7 +32,7 @@ android {
         // with a per-build random pad so the plain key never appears in the dex/strings. Never committed;
         // local builds without the env get an empty key (no built-in provider).
         val builtinKey = (System.getenv("INK_BUILTIN_KEY") ?: "").trim()
-        val pad = ByteArray(builtinKey.toByteArray(Charsets.UTF_8).size).also { java.security.SecureRandom().nextBytes(it) }
+        val pad = ByteArray(builtinKey.toByteArray(Charsets.UTF_8).size).also { SecureRandom().nextBytes(it) }
         val masked = builtinKey.toByteArray(Charsets.UTF_8).mapIndexed { i, b -> (b.toInt() xor pad[i].toInt()) and 0xff }
         buildConfigField("String", "BK_A", "\"" + masked.joinToString("") { "%02x".format(it) } + "\"")
         buildConfigField("String", "BK_B", "\"" + pad.joinToString("") { "%02x".format(it) } + "\"")
