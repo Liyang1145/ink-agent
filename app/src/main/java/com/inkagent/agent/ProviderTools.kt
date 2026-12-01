@@ -12,6 +12,7 @@ import org.json.JSONObject
 fun maskKey(k: String): String {
     val s = k.trim()
     if (s.isEmpty()) return "（未设置）"
+    if (com.inkagent.BuiltinKey.isMarker(s)) return if (com.inkagent.BuiltinKey.available) com.inkagent.BuiltinKey.LABEL else "（内置密钥不可用，请填写自己的密钥）"
     if (s.length <= 8) return "••••"
     return s.take(3) + "…" + s.takeLast(4)
 }

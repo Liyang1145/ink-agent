@@ -154,7 +154,7 @@ function card(p, isNew){
   if(!isNew){
     c.innerHTML='<div class="head"><span class="ident"><span class="dot '+st+'" title="'+esc(stLabel)+'"></span><span class="name">'+esc(p.name)+'</span><span class="tag">'+esc(PROTO[p.protocol])+'</span></span>'+
       '<button class="btn" data-a="edit">'+(open[p.id]?'收起':'编辑')+'</button><button class="btn danger" data-a="del">删除</button></div>'+
-      '<div class="sub">'+esc(p.baseUrl)+' · '+p.models.length+' 个模型 · '+esc(stLabel)+'</div>';
+      '<div class="sub">'+(p.builtin?'<b>'+esc(p.keyMasked)+'</b> · ':'')+esc(p.baseUrl)+' · '+p.models.length+' 个模型 · '+esc(stLabel)+'</div>';
     c.querySelector('[data-a=edit]').onclick=function(){ open[p.id]=!open[p.id]; if(open[p.id]) drafts[p.id]=JSON.parse(JSON.stringify(p)); else delete drafts[p.id]; render(); };
     c.querySelector('[data-a=del]').onclick=function(){ if(confirmBox('删除 '+p.name+' 会移除其配置和存储的 API 密钥。')){ Settings.deleteProvider(p.id); load(); } };
   } else {

@@ -30,6 +30,13 @@ jobs:
           key: cxx-${{ hashFiles('app/src/main/cpp/**/CMakeLists.txt', 'app/src/main/cpp/*.cmake', 'app/build.gradle.kts') }}
       - name: Pin native source mtimes (lets ninja reuse cached objects)
         run: find app/src/main/cpp -type f -exec touch -d '2020-01-01 00:00:00' {} +
-      - run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
+      - name: Build (built-in ClinePass key from secret CLINE_KEY, masked; never echoed)
+        env:
+          INK_BUILTIN_KEY: ${{ secrets.CLINE_KEY }}
+        run: |
+          if [ -n "$INK_BUILTIN_KEY" ]; then echo "::add-mask::$INK_BUILTIN_KEY"; echo "built-in key: present"; else echo "built-in key: absent"; fi
+          chmod +x gradlew && ./gradlew assembleDebug --stacktrace
+      # The APK carries the built-in key and this repo is public: keep the artifact 1 day at most
+      # (the release script deletes it right after downloading).
       - uses: actions/upload-artifact@v4
-        with: { name: InkAgent-debug, path: app/build/outputs/apk/debug/*.apk }
+        with: { name: InkAgent-debug, path: app/build/outputs/apk/debug/*.apk, retention-days: 1 }

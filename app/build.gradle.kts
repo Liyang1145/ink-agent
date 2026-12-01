@@ -25,8 +25,16 @@ android {
         applicationId = "com.inkagent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "0.6.26"
+        versionCode = 43
+        versionName = "0.6.27"
+        // Built-in ClinePass key: injected at build time from the CI secret (env INK_BUILTIN_KEY), XOR-masked
+        // with a per-build random pad so the plain key never appears in the dex/strings. Never committed;
+        // local builds without the env get an empty key (no built-in provider).
+        val builtinKey = (System.getenv("INK_BUILTIN_KEY") ?: "").trim()
+        val pad = ByteArray(builtinKey.toByteArray(Charsets.UTF_8).size).also { java.security.SecureRandom().nextBytes(it) }
+        val masked = builtinKey.toByteArray(Charsets.UTF_8).mapIndexed { i, b -> (b.toInt() xor pad[i].toInt()) and 0xff }
+        buildConfigField("String", "BK_A", "\"" + masked.joinToString("") { "%02x".format(it) } + "\"")
+        buildConfigField("String", "BK_B", "\"" + pad.joinToString("") { "%02x".format(it) } + "\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }

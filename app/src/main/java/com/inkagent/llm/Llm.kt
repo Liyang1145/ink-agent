@@ -309,9 +309,9 @@ object Llm {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 20_000; conn.readTimeout = 30_000
         if (p.protocol == Protocol.ANTHROPIC_MESSAGES) {
-            conn.setRequestProperty("x-api-key", p.apiKey); conn.setRequestProperty("anthropic-version", "2023-06-01")
+            conn.setRequestProperty("x-api-key", com.inkagent.BuiltinKey.resolve(p.apiKey)); conn.setRequestProperty("anthropic-version", "2023-06-01")
         }
-        conn.setRequestProperty("Authorization", "Bearer ${p.apiKey}")
+        conn.setRequestProperty("Authorization", "Bearer ${com.inkagent.BuiltinKey.resolve(p.apiKey)}")
         if (conn.responseCode !in 200..299) throw LlmException("HTTP ${conn.responseCode}")
         val o = JSONObject(conn.inputStream.bufferedReader().readText())
         val a = o.optJSONArray("data") ?: return emptyList()
@@ -398,7 +398,7 @@ object AnthropicMessagesAdapter : Adapter {
         })
 
         val conn = Llm.post("${root(cfg.provider.baseUrl)}/messages", mapOf(
-            "x-api-key" to cfg.provider.apiKey.trim(),
+            "x-api-key" to com.inkagent.BuiltinKey.resolve(cfg.provider.apiKey),
             "anthropic-version" to "2023-06-01",
         ), body, signal)
 
@@ -537,7 +537,7 @@ object OpenAiChatAdapter : Adapter {
         })
         val base = cfg.provider.baseUrl.trim().trimEnd('/')
         val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
-        val conn = Llm.post(url, mapOf("Authorization" to "Bearer ${cfg.provider.apiKey.trim()}"), body, signal)
+        val conn = Llm.post(url, mapOf("Authorization" to "Bearer ${com.inkagent.BuiltinKey.resolve(cfg.provider.apiKey)}"), body, signal)
 
         val text = StringBuilder(); val reasoning = StringBuilder()
         class Call(var id: String, var name: String, val args: StringBuilder = StringBuilder())

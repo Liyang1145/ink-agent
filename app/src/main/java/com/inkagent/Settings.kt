@@ -13,6 +13,29 @@ import org.json.JSONArray
 class Settings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    init { runCatching { seedBuiltin() } }
+
+    /**
+     * v0.6.27: works out of the box with the built-in ClinePass key. Only when the user has no key on any
+     * provider (fresh install, or an upgrade that never got configured): point the ClinePass provider at the
+     * built-in key marker and select it. Never touches a provider that already has the user's own key.
+     * Runs once (flag set only when a built-in key was available in this build).
+     */
+    private fun seedBuiltin() {
+        if (prefs.getBoolean(SEED_BUILTIN, false) || !BuiltinKey.available) return
+        val list = providers
+        prefs.edit().putBoolean(SEED_BUILTIN, true).apply()
+        if (list.any { it.apiKey.isNotBlank() }) return
+        val base = list.firstOrNull { it.id == "clinepass" } ?: defaults().first { it.id == "clinepass" }
+        val cp = base.copy(apiKey = BuiltinKey.MARKER, models = listOf(BuiltinKey.MODEL) + base.models.filter { it != BuiltinKey.MODEL })
+        providers = if (list.any { it.id == "clinepass" }) list.map { if (it.id == "clinepass") cp else it } else list + cp
+        providerId = "clinepass"; model = BuiltinKey.MODEL; effort = "default"
+        AppLog.i("Settings", "built-in ClinePass key prefilled (no user key was configured)")
+    }
+
+    /** The selected provider runs on the built-in key (settings shows 「内置 ClinePass（已预填）」). */
+    fun usingBuiltin(): Boolean = provider()?.apiKey?.let { BuiltinKey.isMarker(it) } == true
+
     var providers: List<Provider>
         get() {
             val raw = prefs.getString("providers", null) ?: return defaults()
@@ -173,6 +196,7 @@ class Settings(context: Context) {
             Provider("clinepass", "ClinePass", Protocol.OPENAI_CHAT, "https://api.cline.bot/api/v1", "",
                 PASS_MODELS),
         )
+        const val SEED_BUILTIN = "seed_builtin_clinepass_v0627"
         val PASS_MODELS = listOf("cline-pass/deepseek-v4.1-flash-1017", "cline-pass/deepseek-v4.1-flash", "cline-pass/deepseek-v4-pro", "cline-pass/glm-5.3", "cline-pass/kimi-k3")
     }
 }

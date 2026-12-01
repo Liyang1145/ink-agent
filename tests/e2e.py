@@ -129,15 +129,27 @@ def set_composer(t):
     adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es text_b64 {b}")
     time.sleep(1)
 
+def state_msgs(tagname):
+    """Complete JSON messages logged under [tagname], oldest first; chunked ones (@@CH id k/n part) reassembled."""
+    out = []; parts = {}
+    for l in adb(f'logcat -d -s {tagname}:I', timeout=30).splitlines():
+        m = re.search(r'@@CH (\w+) (\d+)/(\d+) (.*)$', l)
+        if m:
+            cid, k, n, part = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
+            parts.setdefault(cid, {})[k] = part
+            if len(parts[cid]) == n: out.append(''.join(parts[cid][i] for i in range(1, n + 1)))
+        elif '{' in l: out.append(l[l.index('{'):])
+    return out
+
 def state(tag=''):
     """Panel state from agent.html via the debug TEST_STATE receiver (logcat tag InkAgentState)."""
     adb(f'shell am broadcast -a com.inkagent.TEST_STATE -p {PKG}')
     for _ in range(6):
         time.sleep(1)
-        lines = [l for l in adb('logcat -d -s InkAgentState:I', timeout=30).splitlines() if '{' in l]
+        lines = state_msgs('InkAgentState')
         if lines:
             try:
-                st = json.loads(lines[-1][lines[-1].index('{'):])
+                st = json.loads(lines[-1])
                 note(f'state[{tag}]: {st}'); return st
             except Exception as e: note(f'state parse failed {e}: {lines[-1]}')
     note(f'!! no InkAgentState line [{tag}]'); return {}
@@ -382,6 +394,7 @@ def main():
     check('strokes: ink drawn', dark_near(scr, (lx1 + lx2) // 2, ly) and dark_near(scr, ox + s // 2, oy + s // 2))
     if SCEN in ('agent', 'text'):
         run_agent(W, H)
+        if SCEN == 'agent': safe(run_builtin, ex)
         if SCEN == 'text':  # canvas permission switch: off → canvas tools refused, on → work again
             r = exec_tool(ex + ' --ez test_canvas false', 'view_page', {})
             note('canvas off view_page -> ' + r[:160]); check('canvas off: view_page refused', r.startswith('ERROR') and '画布权限' in r, r[:200])
@@ -538,8 +551,9 @@ def main():
     shot('transcript_visible')
     check('transcript: #scroll height > 200px', (lay.get('scrollClientHeight') or 0) > 200, str(lay))
     check('transcript: last message visible', lay.get('lastVisible') is True, str(lay))
-    ftxt = all_text()
-    check('footer: tokens + 缓存命中', ('输入' in ftxt and '输出' in ftxt and '缓存命中' in ftxt))
+    fst = fresh_state('footer')  # footer pills (v0.6.24 restyle: "N tok · 缓存命中 x%"; 输入/输出 split lives in the expandable details)
+    fs, fm = fst.get('stats') or '', fst.get('statsMore') or ''
+    check('footer: tokens + 缓存命中', 'tok' in fs and '缓存命中' in fs and '输入' in fm and '输出' in fm, f'stats={fs[:80]} more={fm[:120]}')
     check('usage recorded in session', '"usage"' in txt and '"cacheHit"' in txt)
     mt = re.findall(r'"timing":\{[^}]*\}', txt)
     note('call timings: ' + ' | '.join(mt[-3:]))
@@ -850,7 +864,7 @@ def run_overlay_capture_portrait(W, H):
 
 def fresh_state(tag=''):
     """TEST_STATE, waiting for a line newer than the ones already in logcat."""
-    def grab(): return [l for l in adb('logcat -d -s InkAgentState:I', timeout=30).splitlines() if '{' in l]
+    def grab(): return state_msgs('InkAgentState')
     n0 = len(grab())
     adb(f'shell am broadcast -a com.inkagent.TEST_STATE -p {PKG}')
     for _ in range(8):
@@ -858,7 +872,7 @@ def fresh_state(tag=''):
         lines = grab()
         if len(lines) > n0:
             try:
-                st = json.loads(lines[-1][lines[-1].index('{'):])
+                st = json.loads(lines[-1])
                 short = {k: st.get(k) for k in ['attachments', 'trayCount', 'userCount', 'editor', 'attachInfo', 'clip', 'lastClipUri', 'lastSavedUri']}
                 note(f'estate[{tag}]: {short}'); return st
             except Exception as e: note(f'estate parse failed {e}')
@@ -1121,6 +1135,38 @@ def run_agent(W, H):
     # pull the rendered AI images for review
     adb(f"shell \"run-as {PKG} sh -c 'ls -t files/*/*.png files/*.png 2>/dev/null | head -40'\"")
 
+def run_builtin(ex):
+    """v0.6.27: a fresh install is prefilled with the built-in ClinePass key; one real call through it."""
+    adb('logcat -c')
+    st = state('builtin_seed')
+    check('builtin: ClinePass prefilled on fresh install', st.get('builtinAvailable') is True and st.get('builtinSeeded') is True,
+          f"available={st.get('builtinAvailable')} seeded={st.get('builtinSeeded')}")
+    n0 = count_events(session_text(), 'turn/end')
+    launch(ex + ' --ez test_use_builtin true'); time.sleep(6)
+    adb('logcat -c')
+    st = state('builtin_selected')
+    check('builtin: selected (ClinePass, built-in key)', st.get('builtinKey') is True and st.get('model') == 'cline-pass/deepseek-v4.1-flash-1017',
+          f"provider={st.get('providerName')} model={st.get('model')} builtin={st.get('builtinKey')}")
+    c = composer()
+    if c: tap(c[0], c[1])
+    time.sleep(1)
+    set_composer('用一句话回答：1+1 等于几？不要使用任何工具。'); time.sleep(1)
+    adb('shell input keyevent 111'); time.sleep(1)
+    if not tap_label('发送消息'): note('!! send button not found')
+    txt = wait_turn_end(n0 + 1, limit=180, every=60, tag='builtin')
+    shot('builtin_reply')
+    evs = []
+    for l in txt.splitlines():
+        try: evs.append(json.loads(l))
+        except Exception: pass
+    k = max([i for i, e in enumerate(evs) if e.get('type') == 'turn/start'] or [0])
+    tail = evs[k:]
+    end = next((e['data'] for e in tail if e.get('type') == 'turn/end'), None)
+    said = ' '.join(b.get('text', '') for e in tail if e.get('type') == 'assistant/message' for b in e['data'].get('content', []) if b.get('type') == 'text')
+    note(f'builtin turn/end: {json.dumps(end, ensure_ascii=False)[:400]} reply: {said[:200]}')
+    check('builtin: real call with the built-in key answered without error', end is not None and end.get('reason') != 'error' and bool(said.strip()),
+          json.dumps(end, ensure_ascii=False)[:300])
+
 def safe(f, *a):
     try: return f(*a)
     except Exception as e: note(f'!! finish step failed: {e}'); return ''
@@ -1220,11 +1266,17 @@ def run_library(ex):
     # v0.6.25: sessions written the way Android org.json writes them ("user\/message") must all be listed
     seed_sessions()
     adb(f'shell am force-stop {PKG}'); time.sleep(2)
-    launch(ex); time.sleep(8)  # test_sessions fires 500ms after a cold start, before the agent is up: open it by tap instead
-    tap_label('会话列表'); time.sleep(2.5)
-    stxt = all_text(); shot('session_list')
-    found = [t for t in SEED_TITLES if t[:12] in stxt]
-    check('sessions: escaped sessions listed after restart', len(found) == len(SEED_TITLES), f'found {len(found)}/{len(SEED_TITLES)} menus={stxt.count("会话操作")}')
+    adb('logcat -c')
+    launch(ex + ' --ez test_sessions true'); time.sleep(3)  # sidebar opens 500 ms after the cold start (the v0.6.25 「还没有会话」 repro)
+    st = state('sessions_cold')
+    shot('session_list')
+    host = [x.get('title', '') for x in ((st.get('sessions') or {}).get('list') or [])]
+    side = st.get('sideTitles') or []
+    hf = [t for t in SEED_TITLES if any(t[:10] in h for h in host)]
+    sf = [t for t in SEED_TITLES if any(t[:10] in h for h in side)]
+    note(f'sessions host={host} side={side} open={st.get("sidebarOpen")}')
+    check('sessions: escaped sessions listed after restart', len(hf) == len(SEED_TITLES), f'host {len(hf)}/{len(SEED_TITLES)}')
+    check('sessions: sidebar opened at cold start shows them (no 还没有会话)', st.get('sidebarOpen') is True and len(sf) == len(SEED_TITLES), f'side {len(sf)}/{len(SEED_TITLES)} {side[:5]}')
     tap_label('关闭会话列表'); time.sleep(1)
     # InkAgent home (Hark-style) after a cold start, then its idle suggestions
     adb(f'shell am force-stop {PKG}'); time.sleep(2)

@@ -261,10 +261,12 @@ class AgentController(private val activity: Activity, private val editorRef: () 
         override fun onInputFocus(focused: Boolean) { com.inkagent.overlay.OverlayService.instance?.onInputFocus(focused) }
         override fun listSessions(): String {
             val a = JSONArray()
-            store.infos().filter { it.hasContent || it.id == agent.session.id }.forEach {
+            // may run off the main thread, and before the agent exists on a cold start
+            val cur = if (this@AgentController::agent.isInitialized) agent.session.id else (settings.sessionId ?: "")
+            store.infos().filter { it.hasContent || it.id == cur }.forEach {
                 a.put(JSONObject().put("id", it.id).put("title", it.title).put("time", it.lastTime).put("pinned", it.pinned))
             }
-            return JSONObject().put("current", agent.session.id).put("list", a).toString()
+            return JSONObject().put("current", cur).put("list", a).toString()
         }
         override fun onOpenSession(id: String) { if (id != agent.session.id) switchTo(store.open(id)) }
         override fun onPinSession(id: String, pinned: Boolean) {
@@ -685,7 +687,7 @@ class AgentController(private val activity: Activity, private val editorRef: () 
         val ps = JSONArray()
         settings.providers.forEach { p ->
             ps.put(JSONObject().put("id", p.id).put("name", p.name).put("protocol", p.protocol.name).put("baseUrl", p.baseUrl)
-                .put("keySet", p.apiKey.isNotBlank()).put("keyMasked", maskKey(p.apiKey)).put("models", JSONArray(p.models))
+                .put("keySet", p.apiKey.isNotBlank()).put("keyMasked", maskKey(p.apiKey)).put("builtin", BuiltinKey.isMarker(p.apiKey)).put("models", JSONArray(p.models))
                 .put("efforts", JSONArray(p.efforts())).put("status", settings.providerStatus(p.id)))
         }
         val labels = JSONObject(); Settings.EFFORT_LABEL.forEach { (k, v) -> labels.put(k, v) }
@@ -844,6 +846,10 @@ class AgentController(private val activity: Activity, private val editorRef: () 
             }
         }
         i.getStringExtra("test_model")?.let { settings.model = it }
+        // e2e (v0.6.27): switch back to the built-in ClinePass provider (prefilled on a fresh install)
+        if (i.getBooleanExtra("test_use_builtin", false) && settings.providers.any { it.id == "clinepass" && BuiltinKey.isMarker(it.apiKey) }) {
+            settings.providerId = "clinepass"; settings.model = BuiltinKey.MODEL; settings.effort = "default"
+        }
         i.getStringExtra("test_effort")?.let { settings.effort = it }
         i.getStringExtra("test_mode")?.let { settings.transcriptMode = it; panel.setPolicy(it, settings.collapseTiming); panel.replay(agent.session) }
         if (i.hasExtra("test_collapsed")) updateCollapsed(i.getBooleanExtra("test_collapsed", false))
@@ -873,7 +879,7 @@ class AgentController(private val activity: Activity, private val editorRef: () 
     fun logTestState(tag: String, slim: Boolean = false) {
         val js = "(function(){var s=document.getElementById('side');var l=document.getElementById('log');" +
             "return JSON.stringify({jsVisible:window.innerWidth>0&&window.innerHeight>0&&document.visibilityState==='visible'," +
-            "sidebarOpen:!!(s&&s.classList.contains('open')),messageCount:l?l.querySelectorAll('.user,.md').length:0," +
+            "sidebarOpen:!!(s&&s.classList.contains('open')),stats:(document.getElementById('stats')||{}).textContent||'',statsMore:(document.getElementById('statsMore')||{}).textContent||'',sideTitles:Array.prototype.map.call(document.querySelectorAll('#slist .st'),function(e){return e.textContent;}),messageCount:l?l.querySelectorAll('.user,.md').length:0," +
             "userCount:l?l.querySelectorAll('.user').length:0,turnCount:l?l.querySelectorAll('.turn').length:0,innerWidth:window.innerWidth," +
             "layout:(typeof layoutState==='function'?layoutState():null),trayCount:document.querySelectorAll('#tray .att').length," +
             "dataMode:document.body.getAttribute('data-mode'),rail:(typeof railState==='function'?railState():null),rects:(function(){var o={};['input','modeBtn','capBtn','send'].forEach(function(id){var e=document.getElementById(id);" +
@@ -900,6 +906,10 @@ class AgentController(private val activity: Activity, private val editorRef: () 
             o.put("attachInfo", ai)
             o.put("editor", editorView?.debugJson()?.put("host", if (editorInOverlay) "overlay" else "app") ?: JSONObject().put("open", false))
             o.put("lastClipUri", lastClipUri).put("lastSavedUri", lastSavedUri)
+            runCatching { o.put("sessions", JSONObject(host.listSessions())) }
+            o.put("providerId", settings.providerId).put("providerName", settings.provider()?.name ?: "").put("model", settings.model)
+                .put("builtinKey", settings.usingBuiltin()).put("builtinAvailable", BuiltinKey.available)
+                .put("builtinSeeded", settings.providers.any { it.id == "clinepass" && BuiltinKey.isMarker(it.apiKey) })
             runCatching {
                 val clip = activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip
                 if (clip != null && clip.itemCount > 0) o.put("clip", JSONObject().put("mime", clip.description.getMimeType(0)).put("uri", clip.getItemAt(0).uri?.toString() ?: ""))
@@ -920,8 +930,20 @@ class AgentController(private val activity: Activity, private val editorRef: () 
                     }
                 }
             }
-            android.util.Log.i(tag, o.toString())
+            logChunked(tag, o.toString())
         }
+    }
+
+    /**
+     * Logcat cuts a line at ~4 KB, so a big state (3 attachments + editor buttons + clipboard) arrived
+     * truncated and unparseable (the v0.6.26 "5 known harness fails"). Long JSON goes out as numbered
+     * chunks `@@CH <id> <k>/<n> <part>` that tests/e2e.py reassembles.
+     */
+    private fun logChunked(tag: String, s: String) {
+        if (s.length <= 1000) { android.util.Log.i(tag, s); return }
+        val id = java.lang.Long.toString(System.nanoTime(), 36)
+        val parts = s.chunked(1000)
+        parts.forEachIndexed { k, part -> android.util.Log.i(tag, "@@CH $id ${k + 1}/${parts.size} $part") }
     }
 
     companion object { val MODES = setOf("ball", "window", "split") }

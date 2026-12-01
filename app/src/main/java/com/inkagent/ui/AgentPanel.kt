@@ -1,5 +1,7 @@
 package com.inkagent.ui
 
+import com.inkagent.AppLog
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
@@ -88,13 +90,11 @@ class AgentPanel(context: Context, private val host: Host) {
             @JavascriptInterface fun currentPage(): Int = host.currentPage()
             @JavascriptInterface fun collapse() { main.post { host.onCollapse() } }
             @JavascriptInterface fun toggleMode() { main.post { host.onToggleMode() } }
-            @JavascriptInterface fun listSessions(): String {
-                var out = "[]"
-                val latch = java.util.concurrent.CountDownLatch(1)
-                main.post { out = runCatching { host.listSessions() }.getOrDefault("[]"); latch.countDown() }
-                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
-                return out
-            }
+            // v0.6.27: read the session index right here on the JS bridge thread. It used to hop to the main
+            // thread and give up after 3 s, and on a cold start (main thread busy) the list came back empty →
+            // 「还没有会话」 although there were sessions. SessionStore.infos() is synchronized file IO.
+            @JavascriptInterface fun listSessions(): String =
+                runCatching { host.listSessions() }.getOrElse { AppLog.w("AgentPanel", "listSessions failed", it); "{\"list\":[],\"error\":true}" }
             @JavascriptInterface fun openSession(id: String) { main.post { host.onOpenSession(id) } }
             @JavascriptInterface fun pinSession(id: String, pinned: Boolean) { main.post { host.onPinSession(id, pinned) } }
             @JavascriptInterface fun renameSession(id: String, title: String) { main.post { host.onRenameSession(id, title) } }
