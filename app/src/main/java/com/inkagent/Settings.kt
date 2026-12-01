@@ -157,15 +157,27 @@ class Settings(context: Context) {
 
     fun callConfig(): CallConfig? {
         val p = provider() ?: return null
-        if (model.isBlank()) return null
+        val m = effectiveModel(p)
+        if (m.isBlank()) return null
         val e = effort.takeIf { it in p.efforts() } ?: p.efforts().first()
-        return CallConfig(p, model, e, maxTokens)
+        return CallConfig(p, m, e, maxTokens)
+    }
+
+    /**
+     * The saved model, unless it belongs to another provider's catalog and not this one's (e.g. the provider
+     * was switched but the model was left at cline-pass/… → DeepSeek answers HTTP 400): then this provider's
+     * first model. Custom model ids that no catalog lists are kept as typed.
+     */
+    fun effectiveModel(p: Provider): String {
+        val m = model
+        if (m.isBlank() || p.models.isEmpty() || m in p.models) return m
+        return if (providers.any { it.id != p.id && m in it.models }) p.models.first() else m
     }
 
     fun label(): String {
         val p = provider() ?: return "未配置模型"
         val e = effort.takeIf { it in p.efforts() } ?: p.efforts().first()
-        return "${model.ifBlank { "未选模型" }} (${p.name}) · ${EFFORT_LABEL[e] ?: e}"
+        return "${effectiveModel(p).ifBlank { "未选模型" }} (${p.name}) · ${EFFORT_LABEL[e] ?: e}"
     }
 
     companion object {
