@@ -186,6 +186,11 @@ class Agent(
                         listener.onChunk(c)
                     }
                     t.end = t.now()
+                    // v0.6.27: DeepSeek can hold a queued request with keep-alives for ~10 min and then end it with
+                    // nothing generated (seen in e2e: 49 keep-alives, 604 s, 0 output tokens). Finishing the step
+                    // with that left the user looking at silence; retry it, and if it stays empty the turn errors.
+                    if (g.usage?.output == 0 && g.content.none { (it is Block.Text && it.text.isNotBlank()) || it is Block.ToolCall })
+                        throw LlmException("服务器排队后没有返回内容（empty response, ${t.keepAlives} keep-alives, ${t.end / 1000}s）")
                     lastTiming = t
                     listener.onChunk(Chunk.Phase("timing", t.toJson().toString()))
                     com.inkagent.AppLog.i("InkAgent", "call timing ${cfg.model}: ${t.toJson()}")
@@ -209,7 +214,7 @@ class Agent(
             if (c is java.io.IOException) return true
             val m = (c.message ?: "").lowercase()
             if (listOf("timeout", "timed out", "connection abort", "broken pipe", "connection reset", "failed to connect",
-                    "unexpected end of stream", "http 429", "http 500", "http 502", "http 503", "http 504", "overloaded").any { it in m }) return true
+                    "unexpected end of stream", "empty response", "http 429", "http 500", "http 502", "http 503", "http 504", "overloaded").any { it in m }) return true
             c = c.cause
         }
         return false
