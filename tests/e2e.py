@@ -614,7 +614,7 @@ def main():
 
 def ostate(tag=''):
     """Overlay + panel state via the overlay service's debug receiver (logcat tag InkAgentOverlay)."""
-    def grab(): return [l for l in adb('logcat -d -s InkAgentOverlay:I', timeout=30).splitlines() if '{' in l]
+    def grab(): return state_msgs('InkAgentOverlay')
     n0 = len(grab())
     adb(f'shell am broadcast -a com.inkagent.TEST_OVERLAY -p {PKG} --es op state')
     for _ in range(8):
@@ -622,7 +622,7 @@ def ostate(tag=''):
         lines = grab()
         if len(lines) > n0:
             try:
-                st = json.loads(lines[-1][lines[-1].index('{'):])
+                st = json.loads(lines[-1])
                 note(f'ostate[{tag}]: {st}'); return st
             except Exception as e: note(f'ostate parse failed {e}: {lines[-1][:300]}')
     note(f'!! no InkAgentOverlay line [{tag}]'); return {}
