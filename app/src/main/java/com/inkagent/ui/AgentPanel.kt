@@ -48,6 +48,7 @@ class AgentPanel(context: Context, private val host: Host) {
         /** 「框选截屏」 (overlay window only). */
         fun onCapture() {}
         fun onPickImage() {}
+        fun onPickImageFile() {}
         fun onTakePhoto() {}
         fun onOpenLibrary() {}
         fun onExportSession(id: String) {}
@@ -104,6 +105,7 @@ class AgentPanel(context: Context, private val host: Host) {
             @JavascriptInterface fun animReport(key: String, json: String) = com.inkagent.agent.AnimBridge.report(key, json)
             @JavascriptInterface fun loadOlder() { main.post { this@AgentPanel.loadOlder() } }
             @JavascriptInterface fun pickImage() { main.post { host.onPickImage() } }
+            @JavascriptInterface fun pickImageFile() { main.post { host.onPickImageFile() } }
             @JavascriptInterface fun takePhoto() { main.post { host.onTakePhoto() } }
             @JavascriptInterface fun openLibrary() { main.post { host.onOpenLibrary() } }
             @JavascriptInterface fun canvasAccess(): Boolean = host.canvasAccess()

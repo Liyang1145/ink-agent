@@ -20,6 +20,35 @@ object InkLog {
         io.execute { AppLog.i("Ink", "[$t] $msg") }
     }
 
+    // --- v0.6.28: front-buffer wet-ink pad diagnostics (ghost-ink report). Logging only, no behaviour. ---
+
+    private val onceKeys = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** Logged the first time [key] is seen in this process (EGL mode, GPU renderer). */
+    fun once(key: String, msg: String) { if (onceKeys.add(key)) add(msg) }
+
+    private val padLock = Any()
+    private var padWindowStart = 0L
+    private var padInWindow = 0
+    private var padSuppressed = 0
+
+    /** Pad lifecycle lines (pen-down/extend/cover/hide/clear): at most [PAD_MAX] per [PAD_WINDOW_MS], the rest counted. */
+    fun pad(msg: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val line = synchronized(padLock) {
+            if (now - padWindowStart > PAD_WINDOW_MS) { padWindowStart = now; padInWindow = 0 }
+            if (padInWindow >= PAD_MAX) { padSuppressed++; return }
+            padInWindow++
+            val extra = if (padSuppressed > 0) " (+$padSuppressed pad lines suppressed)" else ""
+            padSuppressed = 0
+            "pad $msg$extra"
+        }
+        add(line)
+    }
+
+    private const val PAD_MAX = 40
+    private const val PAD_WINDOW_MS = 10_000L
+
     fun removed(how: String, n: Int) {
         removals++
         add("REMOVE how=$how n=$n")

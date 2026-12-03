@@ -137,6 +137,15 @@ fun ToolConfigPopup(editor: ToolPopupHost, tool: Tool, onDismiss: () -> Unit) {
             // COLOUR override: "Default" follows the toolbar's active ink colour; pick a hue to pin
             // this tool to it regardless of the toolbar selection.
             StyleCaption(stringResource(R.string.caption_colour))
+            // v0.6.28: one-tap everyday colours. A tap makes it the ink (the toolbar swatch holding it, else the
+            // active swatch is recoloured) and drops any per-tool pin, so the pen follows the toolbar again.
+            var presetCurrent by remember { mutableStateOf(colorOverride ?: editor.hostToolbarColors.getOrNull(editor.hostActiveColorIndex)) }
+            InkPresetRow(colorOverride ?: presetCurrent, Modifier.padding(bottom = 6.dp)) { c ->
+                colorOverride = null
+                emit()
+                InkPresets.applyToToolbar(editor, c)
+                presetCurrent = c
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ModeChip(stringResource(R.string.default_choice), colorOverride == null) { colorOverride = null; emit() }
                 ColorPickerDot(
@@ -1007,6 +1016,7 @@ fun ColorSwitcherPopup(host: ToolPopupHost, index: Int, onDismiss: () -> Unit) {
         initial = host.hostToolbarColors.getOrNull(index),
         recents = host.hostRecentColors,
         onDismiss = { host.rememberSwatchColor(index); onDismiss() },
+        inkPresets = true,
         onPick = { host.setSwatchColor(index, it) },
     )
 }

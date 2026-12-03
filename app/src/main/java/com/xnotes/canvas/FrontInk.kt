@@ -214,7 +214,14 @@ class FrontInk(
         val scrollX = -(rect.left + insets.left + origin.x / zoom)
         val scrollY = -(rect.top + insets.top + origin.y / zoom)
         val clip = paperClip(rect)
-        if (join(scrollX, scrollY, zoom, clip)) return
+        if (join(scrollX, scrollY, zoom, clip)) {
+            com.inkagent.InkLog.pad("frontInk down joined page=$pageIndex holds=${holds.size} handoff=$handoffGen")
+            return
+        }
+        com.inkagent.InkLog.pad(
+            "frontInk down take page=$pageIndex holds=${holds.size} awaitingPublish=$awaitingPublish showing=${pad.showing} handoff=$handoffGen scroll=%.1f,%.1f zoom=%.3f"
+                .format(scrollX, scrollY, zoom),
+        )
         // Nothing joined, so the pad has to be taken over, and anything it was showing has to be on
         // the canvas first. Settling is not that: the canvas has the ink, but the frame carrying it
         // may still be out, and a handover a moment ago is exactly when it is, since giving a long
@@ -371,9 +378,10 @@ class FrontInk(
      * than a stroke that never reaches the canvas.
      */
     private fun capture() {
-        val box = pad.strokeBox() ?: return finish()
-        val window = window() ?: return finish()
-        val src = inWindow(window, box) ?: return finish()
+        val box = pad.strokeBox() ?: return finish().also { com.inkagent.InkLog.pad("frontInk capture skipped: no box") }
+        val window = window() ?: return finish().also { com.inkagent.InkLog.pad("frontInk capture skipped: no window") }
+        val src = inWindow(window, box) ?: return finish().also { com.inkagent.InkLog.pad("frontInk capture skipped: box ${box.toShortString()} outside window") }
+        com.inkagent.InkLog.pad("frontInk capture box=${box.toShortString()} src=${src.toShortString()} holds=${holds.size} handoff=$handoffGen")
         val shot = try {
             Bitmap.createBitmap(src.width(), src.height(), Bitmap.Config.ARGB_8888)
         } catch (e: OutOfMemoryError) {
@@ -387,8 +395,8 @@ class FrontInk(
         try {
             PixelCopy.request(window, src, shot, { result ->
                 handler.removeCallbacks(timeout)
-                if (gen != handoffGen) return@request
-                if (result != PixelCopy.SUCCESS) return@request finish()
+                if (gen != handoffGen) return@request com.inkagent.InkLog.pad("frontInk capture outdated gen=$gen now=$handoffGen")
+                if (result != PixelCopy.SUCCESS) return@request finish().also { com.inkagent.InkLog.pad("frontInk capture failed result=$result") }
                 pad.coverWith(shot, box) { if (gen == handoffGen) finish() }
             }, handler)
         } catch (e: IllegalArgumentException) {
@@ -403,7 +411,10 @@ class FrontInk(
         // The wait is a frame long, which is long enough for a new stroke to have taken the pad.
         // Its ink would then be the only copy on screen, and this would wipe it.
         val gen = handoffGen
-        view.publishThen { if (gen == handoffGen) pad.release() }
+        view.publishThen {
+            com.inkagent.InkLog.pad("frontInk release gen=$gen now=$handoffGen applied=${gen == handoffGen}")
+            if (gen == handoffGen) pad.release()
+        }
     }
 
     /**

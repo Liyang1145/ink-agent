@@ -528,13 +528,23 @@ private fun EditorScreen(
         }
     }
 
-    val insertImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    // v0.6.28: 插入图片 opens the system Photo Picker (the gallery) first; 从文件选择图片 keeps the SAF document picker.
+    val onImagePicked: (android.net.Uri?) -> Unit = { uri ->
         val pending = pendingInsert; pendingInsert = null
         if (uri != null && pending != null) {
             runCatching {
                 resolver.openInputStream(uri)?.use { s -> pending.editor.insertImageAt(s.readBytes(), pending.at) }
             }.onFailure { editor.message = context.getString(R.string.err_read_image) }
         }
+    }
+    val insertImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), onImagePicked)
+    val insertImageFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), onImagePicked)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        com.inkagent.Photos.pickFileForNote = { ed ->
+            pendingInsert = PendingInsert(ed, null)
+            runCatching { insertImageFileLauncher.launch(arrayOf("image/*")) }.onFailure { pendingInsert = null; ed.message = "无法打开文件选择器" }
+        }
+        onDispose { com.inkagent.Photos.pickFileForNote = null }
     }
 
     // InkAgent: 拍照插入 — camera writes into cache/camera via FileProvider; decoded upright and inserted on the current page.
@@ -566,7 +576,7 @@ private fun EditorScreen(
     }
 
     // Images picked for the sticker library (multi-select), stored on disk by the editor.
-    val addStickersLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val addStickersLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         uris.forEach { uri ->
             runCatching { resolver.openInputStream(uri)?.use { s -> editor.addSticker(s.readBytes()) } }
                 .onFailure { editor.message = context.getString(R.string.err_read_image) }
@@ -649,7 +659,7 @@ private fun EditorScreen(
 
     // An image picked for the infinite canvas: read the bytes and hand them straight over.
     val insertCanvasImageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
+        ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         val pending = pendingCanvasInsert; pendingCanvasInsert = null
         if (uri == null || pending == null) return@rememberLauncherForActivityResult
@@ -991,13 +1001,15 @@ private fun EditorScreen(
                 onClosePane = { pane -> guarded(pane) { pane.goHome() } },
                 onInsertImage = { pane, at ->
                     pendingInsert = PendingInsert(pane, at)
-                    insertImageLauncher.launch(arrayOf("image/*"))
+                    com.inkagent.Photos.logPick(context, "note")
+                    insertImageLauncher.launch(com.inkagent.Photos.IMAGE_ONLY)
                 },
                 onInsertCanvasImage = { pane, at ->
                     pendingCanvasInsert = PendingInsert(pane, at)
-                    insertCanvasImageLauncher.launch(arrayOf("image/*"))
+                    com.inkagent.Photos.logPick(context, "canvas")
+                    insertCanvasImageLauncher.launch(com.inkagent.Photos.IMAGE_ONLY)
                 },
-                onAddStickers = { addStickersLauncher.launch(arrayOf("image/*")) },
+                onAddStickers = { com.inkagent.Photos.logPick(context, "stickers", 20); addStickersLauncher.launch(com.inkagent.Photos.IMAGE_ONLY) },
                 onImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
                 onTemplateFromImage = { kind ->
                     pendingTemplateKind = kind

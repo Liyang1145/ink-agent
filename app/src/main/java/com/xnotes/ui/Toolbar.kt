@@ -755,6 +755,7 @@ private fun ImageMenu(editor: Editor, onInsertImage: () -> Unit, onAddStickers: 
             DropdownMenuItem(text = { Text(stringResource(R.string.paste_image)) }, onClick = { editor.pasteImage(); expanded = false })
             DropdownMenuItem(text = { Text("拍照插入…") }, onClick = { expanded = false; com.inkagent.Photos.takeForNote?.invoke(editor) })
             DropdownMenuItem(text = { Text(stringResource(R.string.insert_image_ellipsis)) }, onClick = { onInsertImage(); expanded = false })
+            DropdownMenuItem(text = { Text("从文件选择图片…") }, onClick = { expanded = false; com.inkagent.Photos.pickFileForNote?.invoke(editor) })
             DropdownMenuItem(text = { Text(stringResource(R.string.stickers)) }, onClick = { expanded = false; stickersOpen = true })
         }
         if (stickersOpen) StickersMenu(editor, onAddStickers) { stickersOpen = false }

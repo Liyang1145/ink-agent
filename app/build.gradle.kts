@@ -26,8 +26,8 @@ android {
         applicationId = "com.inkagent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 43
-        versionName = "0.6.27"
+        versionCode = 44
+        versionName = "0.6.28"
         // Built-in ClinePass key: injected at build time from the CI secret (env INK_BUILTIN_KEY), XOR-masked
         // with a per-build random pad so the plain key never appears in the dex/strings. Never committed;
         // local builds without the env get an empty key (no built-in provider).

@@ -56,6 +56,17 @@ class TestHooks(private val activity: Activity, private val agent: () -> AgentCo
             if (t != null) { agent()?.panel?.setComposerForTest(t); Log.i(TAG, "TEST_INPUT text ${t.length} chars") }
         }
         if (intent.getBooleanExtra("add_test_attachment", false)) agent()?.addTestAttachment()
+        // v0.6.28 e2e: open an image-import entry the way its button does (agent + menu / its file variant / 资料库 导入).
+        intent.getStringExtra("test_pick")?.let { w ->
+            Log.i(TAG, "TEST_INPUT test_pick $w")
+            val i = when (w) {
+                "agent" -> Intent(activity, com.inkagent.ui.PickImageActivity::class.java)
+                "agent_files" -> Intent(activity, com.inkagent.ui.PickImageActivity::class.java).putExtra(com.inkagent.ui.PickImageActivity.EXTRA_FILES, true)
+                "library" -> Intent(activity, com.inkagent.library.LibraryActivity::class.java).putExtra("import", true)
+                else -> null
+            }
+            if (i != null) runCatching { activity.startActivity(i) }.onFailure { Log.w(TAG, "test_pick failed", it) }
+        }
         intent.getStringExtra("editor_text")?.let { t -> com.inkagent.ui.ImageEditorView.current?.addTextForTest(t, 40f, 40f) }
         val raw = intent.getStringExtra("pts") ?: return
         val pts = raw.split(';').mapNotNull { p ->

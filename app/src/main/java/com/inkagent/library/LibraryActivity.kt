@@ -87,7 +87,24 @@ class LibraryActivity : Activity() {
         if (loaded && seenVersion >= 0 && user.version != seenVersion) web.evaluateJavascript("reload()", null)
     }
 
+    /** v0.6.28: 导入资料 asks 相册 vs 文件; photos go through the system Photo Picker (not the document tree). */
     private fun pickFiles(folder: String) {
+        importFolder = folder
+        android.app.AlertDialog.Builder(this)
+            .setTitle("导入资料")
+            .setItems(arrayOf("从相册选择照片", "从文件选择（PDF、文档等）")) { _, which -> if (which == 0) pickPhotos(folder) else pickDocuments(folder) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun pickPhotos(folder: String) {
+        importFolder = folder
+        com.inkagent.Photos.logPick(this, "library", 20)
+        val i = runCatching { com.inkagent.Photos.photoPickerIntent(this, 20) }.getOrNull() ?: return pickDocuments(folder)
+        try { @Suppress("DEPRECATION") startActivityForResult(i, REQ_IMPORT) } catch (e: Exception) { pickDocuments(folder) }
+    }
+
+    private fun pickDocuments(folder: String) {
         importFolder = folder
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)

@@ -116,6 +116,9 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
     /** Bumped by anything that outdates a pending handover, so a stale wipe cannot land. */
     private var releaseGen = 0
 
+    /** v0.6.28 diagnostics only: pen-downs that took the pad (begin) and joined it (extend). */
+    private var diagStroke = 0
+
     /** One refresh of the panel this is on, which is what the handover is timed by. */
     @Volatile
     private var refreshMs = DEFAULT_REFRESH_MS
@@ -243,13 +246,27 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
         samples: Int,
         clip: com.xnotes.core.infinite.PixelRect? = null,
     ): Boolean {
-        if (!frontBuffering || !ready) return false
+        if (!frontBuffering || !ready) {
+            com.inkagent.InkLog.pad("begin refused frontBuffering=$frontBuffering ready=$ready")
+            return false
+        }
         // The buffer is the size it was made at, and a single buffered surface has no swap to pick
         // a resized window up on. Until [resize] has rebuilt it, ink drawn through the view as it
         // stands would land wherever the compositor stretched the layer, so this stroke takes the
         // ordinary path and the next one gets the pad back.
-        if (width != surfaceW || height != surfaceH) return false
-        if (!ink.begin(scrollX, scrollY, zoom, width, height, clip)) return false
+        if (width != surfaceW || height != surfaceH) {
+            com.inkagent.InkLog.pad("begin refused size view=${width}x$height surface=${surfaceW}x$surfaceH")
+            return false
+        }
+        if (!ink.begin(scrollX, scrollY, zoom, width, height, clip)) {
+            com.inkagent.InkLog.pad("begin refused by ink ${ink.why}")
+            return false
+        }
+        val sN = ++diagStroke
+        com.inkagent.InkLog.pad(
+            "begin s=$sN gen=$releaseGen covered=$covered showing=$showing scroll=%.1f,%.1f zoom=%.3f clip=%s surface=%dx%d"
+                .format(scrollX, scrollY, zoom, clip?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "-", surfaceW, surfaceH),
+        )
         // Read here, on the main thread, because the delay the handover needs is one of these and
         // the pad's own thread has no display.
         val hz = display?.refreshRate ?: 0f
@@ -259,6 +276,7 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
             // Cancels a handover still waiting to wipe the pad, and takes the last stroke's pixels
             // off it, which the canvas has been holding since long before a hand can come back down.
             releaseGen++
+            com.inkagent.InkLog.pad("begin-clear s=$sN gen=$releaseGen wasCovered=$covered single=$single")
             covered = false
             clearSurface()
             setAutoRefresh(true)
@@ -284,8 +302,19 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
         zoom: Double,
         clip: com.xnotes.core.infinite.PixelRect? = null,
     ): Boolean {
-        if (!frontBuffering || !ready || covered) return false
-        if (!ink.extend(scrollX, scrollY, zoom, width, height, clip)) return false
+        if (!frontBuffering || !ready || covered) {
+            com.inkagent.InkLog.pad("extend refused ready=$ready covered=$covered gen=$releaseGen")
+            return false
+        }
+        if (!ink.extend(scrollX, scrollY, zoom, width, height, clip)) {
+            com.inkagent.InkLog.pad("extend refused by ink gen=$releaseGen scroll=%.1f,%.1f zoom=%.3f".format(scrollX, scrollY, zoom))
+            return false
+        }
+        val sN = ++diagStroke
+        com.inkagent.InkLog.pad(
+            "extend s=$sN gen=$releaseGen covered=$covered showing=$showing scroll=%.1f,%.1f zoom=%.3f box=%s"
+                .format(scrollX, scrollY, zoom, strokeBox()?.toShortString() ?: "-"),
+        )
         // Cancels a handover still waiting to wipe the pad this stroke has just taken over.
         post { releaseGen++ }
         return true
@@ -333,6 +362,7 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
         }
         pad.post {
             drawCover(capture, box)
+            com.inkagent.InkLog.pad("cover gen=$releaseGen box=${box.toShortString()} shot=${capture.width}x${capture.height} covered=$covered single=$single")
             mainHandler.post(done)
         }
     }
@@ -359,8 +389,12 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
     private fun wipe() {
         // A stroke that took the pad while this was in flight owns it now, and its ink is the only
         // copy of itself on screen. Whoever queued this was talking about a stroke that is gone.
-        if (ink.active) return
+        if (ink.active) {
+            com.inkagent.InkLog.pad("wipe skipped (stroke active) gen=$releaseGen")
+            return
+        }
         val gen = ++releaseGen
+        com.inkagent.InkLog.pad("wipe gen=$gen covered=$covered showing=$showing")
         if (covered) {
             // The pad is holding an opaque copy of the composite the screen was already showing,
             // so the canvas underneath can take as long as it likes to catch up: nothing of it is
@@ -368,6 +402,7 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
             // racing. Hiding the instant the canvas's frame is queued shows the canvas as it was
             // one refresh earlier, before the committed stroke was in it.
             handler?.postDelayed({
+                com.inkagent.InkLog.pad("hide (covered) gen=$gen current=$releaseGen applied=${gen == releaseGen}")
                 if (gen == releaseGen) setLayerVisible(false)
             }, refreshMs * 4)
         } else {
@@ -379,11 +414,16 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
             // hiding later leaves both layers drawing it, and two antialiased edges at half
             // coverage composite to three quarters rather than to a half.
             Choreographer.getInstance().postFrameCallback {
+                com.inkagent.InkLog.pad("hide (vsync) gen=$gen current=$releaseGen applied=${gen == releaseGen}")
                 if (gen == releaseGen) setLayerVisible(false)
             }
         }
         handler?.postDelayed({
-            if (gen != releaseGen) return@postDelayed
+            if (gen != releaseGen) {
+                com.inkagent.InkLog.pad("clear skipped gen=$gen current=$releaseGen")
+                return@postDelayed
+            }
+            com.inkagent.InkLog.pad("clear gen=$gen wasCovered=$covered showing=$showing")
             covered = false
             clearSurface()
             setAutoRefresh(false)
@@ -432,10 +472,15 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
      */
     fun standDown(then: () -> Unit) {
         ink.forgetFrozen()
-        if (!showing) return then()
+        if (!showing) {
+            com.inkagent.InkLog.pad("standDown (already down) gen=$releaseGen")
+            return then()
+        }
         post {
             val gen = ++releaseGen
+            com.inkagent.InkLog.pad("standDown gen=$gen covered=$covered")
             Choreographer.getInstance().postFrameCallback {
+                com.inkagent.InkLog.pad("hide (standDown) gen=$gen current=$releaseGen applied=${gen == releaseGen}")
                 if (gen == releaseGen) setLayerVisible(false)
                 handler?.postDelayed({ mainHandler.post(then) }, refreshMs * 2)
             }
@@ -514,7 +559,12 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
         }
         coverTex = 0
         val on = if (layer != null) "its own layer" else "the SurfaceView"
-        Log.i(TAG, "wet pad surface up on $on: ${GLES30.glGetString(GLES30.GL_RENDERER)}")
+        val renderer = GLES30.glGetString(GLES30.GL_RENDERER)
+        Log.i(TAG, "wet pad surface up on $on: $renderer")
+        com.inkagent.InkLog.once(
+            "pad-gpu:$renderer",
+            "pad egl up on=$on gpu=$renderer vendor=${GLES30.glGetString(GLES30.GL_VENDOR)} gl=${GLES30.glGetString(GLES30.GL_VERSION)} sdk=${android.os.Build.VERSION.SDK_INT} device=${android.os.Build.MANUFACTURER}/${android.os.Build.MODEL}",
+        )
         // Once, and for the life of the surface. Going back to the back buffer and forward again
         // leaves the compositor showing a buffer this is no longer writing to, so the mode stays
         // and only the refresh is switched.
@@ -584,6 +634,7 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
         createEgl(surface)
         setLayerVisible(false)
         Log.i(TAG, "wet pad surface rebuilt for ${w}x$h, got ${surfaceW}x$surfaceH")
+        com.inkagent.InkLog.pad("surface rebuilt for ${w}x$h got ${surfaceW}x$surfaceH single=$single")
     }
 
     /** SurfaceView sizes its own queue, so the pad's layer is the pad's to size. */
@@ -659,6 +710,11 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
         val mode = IntArray(1)
         EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL_RENDER_BUFFER, mode, 0)
         single = mode[0] == EGL_SINGLE_BUFFER
+        com.inkagent.InkLog.once(
+            "pad-mode:${mode[0]}",
+            "pad egl render buffer requested=SINGLE obtained=" + (if (single) "SINGLE" else if (mode[0] == EGL_BACK_BUFFER) "BACK" else "0x%x".format(mode[0])) +
+                " autoRefresh=requested",
+        )
         Log.i(
             TAG,
             "wet pad front buffer: asked single, got " +
@@ -719,6 +775,7 @@ class GlWetPad(context: Context, onTop: Boolean = false) : SurfaceView(context),
 
     private fun fail(what: String) {
         Log.e(TAG, "wet pad unavailable: $what")
+        com.inkagent.InkLog.once("pad-fail:$what", "pad unavailable: $what")
     }
 
 

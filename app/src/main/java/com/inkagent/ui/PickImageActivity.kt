@@ -30,9 +30,15 @@ class PickImageActivity : Activity() {
             }
             return
         }
-        val i = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        try { @Suppress("DEPRECATION") startActivityForResult(Intent.createChooser(i, "选择图片"), REQ) } catch (e: Exception) { finish() }
+        // v0.6.28: the system Photo Picker (gallery) first; EXTRA_FILES = the secondary「从文件选择」document chooser.
+        val files = intent.getBooleanExtra(EXTRA_FILES, false)
+        val i = if (files) Intent.createChooser(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), "选择图片文件")
+        else runCatching { com.inkagent.Photos.photoPickerIntent(this, 6) }.getOrElse {
+            Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        if (!files) com.inkagent.Photos.logPick(this, "agent", 6) else com.inkagent.AppLog.i("Media", "file chooser launched for=agent")
+        try { @Suppress("DEPRECATION") startActivityForResult(i, REQ) } catch (e: Exception) { finish() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -72,5 +78,5 @@ class PickImageActivity : Activity() {
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
     }
 
-    companion object { private const val REQ = 4712; private const val REQ_CAM = 4713; const val EXTRA_CAMERA = "camera" }
+    companion object { private const val REQ = 4712; private const val REQ_CAM = 4713; const val EXTRA_CAMERA = "camera"; const val EXTRA_FILES = "files" }
 }

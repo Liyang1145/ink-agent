@@ -106,6 +106,8 @@ internal fun ColorPickerPopup(
     recents: List<Rgba>,
     onDismiss: () -> Unit,
     onPick: (Rgba) -> Unit,
+    /** v0.6.28: show the one-tap ink presets (黑/深灰/蓝/红/绿/橙/紫) above the tabs — ink pickers only. */
+    inkPresets: Boolean = false,
 ) {
     val palette = LocalPalette.current
     var current by remember { mutableStateOf(initial?.copy(a = 255) ?: Rgba(255, 255, 255)) }
@@ -129,6 +131,11 @@ internal fun ColorPickerPopup(
 
     DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
         Column(Modifier.width(GRID_W.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (inkPresets) {
+                Text("常用颜色", color = palette.textDim.toComposeColor(), fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
+                InkPresetRow(current) { commit(it) }
+                Spacer(Modifier.size(10.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TabChip(stringResource(R.string.swatches), tab == 0) { tab = 0 }
                 TabChip(stringResource(R.string.spectrum), tab == 1) { tab = 1 }

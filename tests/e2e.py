@@ -440,6 +440,10 @@ def main():
     check('scribble erase: off by default, zigzag over ink kept (no erase)', kept and not removed and left2 and peak,
           f'detector_saw_scribble={kept} scribble_removed={removed} line_left={left2} zigzag_ink={peak}')
 
+    # ---------------- v0.6.28: pen colour presets + 插入图片 opens the photo picker ----------------
+    safe(run_pen_presets, W, H, notes_right, cx0)
+    safe(run_note_image_picker, W, H)
+
     # ---------------- 选择: lasso (default) around the formula, move it ----------------
     select_tool('选择')
     m = 40
@@ -610,7 +614,93 @@ def main():
     shot('final')
     safe(run_overlay, W, H)
     safe(run_editor, W, H)
+    safe(run_pickers, W, H, ex)
     return finish()
+
+def color_near(scr, x, y, rgb, r=10, tol=60):
+    """Some pixel within r (vertically and horizontally) of (x, y) within tol of rgb on every channel."""
+    w, h, px = scr
+    for yy in range(max(0, y - r), min(h, y + r + 1)):
+        for xx in range(max(0, x - r), min(w, x + r + 1), 2):
+            i = (yy * w + xx) * 4
+            if all(abs(px[i + k] - rgb[k]) <= tol for k in range(3)): return True
+    return False
+
+def open_pen_popup():
+    """Re-tap the armed 笔 so its options popup opens; True when the preset row is visible."""
+    select_tool('笔')
+    tap_label('笔', exact=True); time.sleep(1.2)
+    return by_label('笔色 ') is not None
+
+def run_pen_presets(W, H, notes_right, cx0):
+    note('---- pen colour presets ----')
+    ok = open_pen_popup()
+    shot('pen_popup_presets')
+    txt = all_text()
+    names = ['笔色 黑', '笔色 深灰', '笔色 蓝', '笔色 红', '笔色 绿', '笔色 橙', '笔色 紫']
+    check('presets: pen popup shows 黑/深灰/蓝/红/绿/橙/紫 swatches', ok and all(n in txt for n in names), 'missing=' + str([n for n in names if n not in txt]))
+    check('presets: current colour (黑) highlighted', '笔色 黑（当前）' in txt)
+    tapped = tap_label('笔色 蓝', exact=True); time.sleep(1)
+    txt2 = all_text()
+    check('presets: tap 蓝 → 蓝 becomes the highlighted one', tapped and '笔色 蓝（当前）' in txt2 and '笔色 黑（当前）' not in txt2)
+    adb('shell input keyevent 4'); time.sleep(1)
+    y = int(H * 0.47); x1 = cx0; x2 = cx0 + int(notes_right * 0.3)
+    stroke(line(x1, y, x2, y, 16))
+    time.sleep(1.5)
+    shot('preset_blue_stroke')
+    scr = raw_screen()
+    blue = color_near(scr, (x1 + x2) // 2, y, (25, 90, 210))
+    black = color_near(scr, (x1 + x2) // 2, y, (20, 20, 20), tol=40)
+    lg = adb('logcat -d -s Ink:I', timeout=30)
+    check('presets: stroke after tapping 蓝 is drawn blue', blue and not black, f'blue={blue} black={black} logged={"ink preset picked rgb=25,90,210" in lg}')
+    tap_label('撤销', exact=True); time.sleep(1)
+    open_pen_popup()
+    tap_label('笔色 黑', exact=True); time.sleep(1)
+    check('presets: back to 黑', '笔色 黑（当前）' in all_text())
+    adb('shell input keyevent 4'); time.sleep(1)
+
+PICKER_ACTS = ('photopicker', 'PhotoPicker', 'documentsui', 'DocumentsUI')
+
+def picker_check(name, where, before_log=''):
+    time.sleep(3)
+    top = top_activity()
+    lg = adb('logcat -d -s Media:I', timeout=30)
+    m = [l for l in lg.splitlines() if f'photo picker launched for={where}' in l]
+    act = re.search(r'action=(\S+)', m[-1]).group(1) if m else '?'
+    shot(f'picker_{where}')
+    good_action = act in ('android.provider.action.PICK_IMAGES', 'androidx.activity.result.contract.action.PICK_IMAGES', 'com.google.android.gms.provider.action.PICK_IMAGES') or (act == 'android.intent.action.GET_CONTENT' or act == 'android.intent.action.OPEN_DOCUMENT')
+    check(name, bool(m) and good_action and any(k in top for k in PICKER_ACTS), f'action={act} top={top[:160]}')
+    adb('shell input keyevent 4'); time.sleep(2)
+
+def run_note_image_picker(W, H):
+    note('---- note 插入图片 → photo picker ----')
+    adb('logcat -c')
+    if not tap_label('图片', exact=True):
+        check('image import (note): 图片 menu → photo picker', False, 'no 图片 toolbar button'); return
+    time.sleep(1.2)
+    txt = all_text()
+    check('image import (note): menu offers 从相册插入图片… and 从文件选择图片…', '从相册插入图片' in txt and '从文件选择图片' in txt)
+    tap_label('从相册插入图片'); 
+    picker_check('image import (note): 从相册插入图片 opens the system photo picker (PICK_IMAGES)', 'note')
+    if PKG not in top_activity(): adb('shell input keyevent 4'); time.sleep(2)
+
+def run_pickers(W, H, ex):
+    note('---- photo picker: agent + menu, 资料库 导入 ----')
+    if PKG not in top_activity(): launch(ex); time.sleep(6)
+    adb('logcat -c')
+    adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es test_pick agent")
+    picker_check('image import (agent): 从相册添加图片 opens the photo picker', 'agent')
+    if PKG not in top_activity(): adb('shell input keyevent 4'); time.sleep(2)
+    adb('logcat -c')
+    adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es test_pick library")
+    time.sleep(4)
+    txt = all_text()
+    shot('library_import_choice')
+    check('image import (资料库): 导入资料 asks 从相册选择照片 / 从文件选择', '从相册选择照片' in txt and '从文件选择' in txt)
+    if tap_label('从相册选择照片'):
+        picker_check('image import (资料库): 从相册选择照片 opens the photo picker', 'library')
+    for _ in range(2):
+        if 'LibraryActivity' in top_activity(): adb('shell input keyevent 4'); time.sleep(2)
 
 def ostate(tag=''):
     """Overlay + panel state via the overlay service's debug receiver (logcat tag InkAgentOverlay)."""

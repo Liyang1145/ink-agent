@@ -15,6 +15,23 @@ object Photos {
     /** Set by MainActivity: open the camera and insert the photo into this editor's current page. */
     @JvmStatic var takeForNote: ((com.xnotes.ui.Editor) -> Unit)? = null
 
+    /** Set by MainActivity: the secondary「从文件选择图片」path (SAF) for this editor; the photo picker is the primary. */
+    @JvmStatic var pickFileForNote: ((com.xnotes.ui.Editor) -> Unit)? = null
+
+    /** v0.6.28: what every image import opens first — the system Photo Picker (Android 13+, or the Play-services backport),
+     *  falling back to a GET_CONTENT/OPEN_DOCUMENT image chooser where neither exists (androidx decides). */
+    val IMAGE_ONLY = androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)
+
+    fun photoPickerIntent(ctx: Context, max: Int = 1): android.content.Intent =
+        if (max <= 1) androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia().createIntent(ctx, IMAGE_ONLY)
+        else androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(max).createIntent(ctx, IMAGE_ONLY)
+
+    /** One AppLog line per launch (e2e reads it): where, which intent the picker resolved to. */
+    fun logPick(ctx: Context, where: String, max: Int = 1) {
+        val a = runCatching { photoPickerIntent(ctx, max).action }.getOrNull()
+        AppLog.i("Media", "photo picker launched for=$where action=$a available=${androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(ctx)}")
+    }
+
     fun newTarget(ctx: Context): Pair<File, Uri> {
         val dir = File(ctx.cacheDir, "camera").apply { mkdirs() }
         dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }?.forEach { it.delete() }
