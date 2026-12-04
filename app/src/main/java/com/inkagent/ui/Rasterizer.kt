@@ -66,8 +66,11 @@ class Rasterizer(context: Context) {
         view.loadUrl("file:///android_asset/raster.html")
     }
 
-    /** Bounding box of pixels that are not transparent and not near-white. */
-    private fun cropToContent(b: Bitmap): Bitmap {
+    /**
+     * Bounding box of pixels that are not transparent and not near-white. [keepLeft]: text blocks keep their left
+     * edge at the layout box (x=0), so an indented display formula stays indented even when it is the whole block.
+     */
+    private fun cropToContent(b: Bitmap, keepLeft: Boolean = false): Bitmap {
         val w = b.width; val h = b.height
         val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
         var l = w; var t = h; var r = -1; var bt = -1
@@ -81,7 +84,7 @@ class Rasterizer(context: Context) {
             } }
         if (r < 0) throw IllegalStateException("渲染结果为空（公式可能有语法错误）")
         val pad = 6
-        l = (l - pad).coerceAtLeast(0); t = (t - pad).coerceAtLeast(0)
+        l = if (keepLeft) 0 else (l - pad).coerceAtLeast(0); t = (t - pad).coerceAtLeast(0)
         r = (r + pad).coerceAtMost(w - 1); bt = (bt + pad).coerceAtMost(h - 1)
         return Bitmap.createBitmap(b, l, t, r - l + 1, bt - t + 1)
     }
@@ -95,7 +98,9 @@ class Rasterizer(context: Context) {
                  val notes: List<String> = emptyList(), val warnings: List<String> = emptyList(), val contentFrac: Double = 1.0,
                  /** smallest text height ÷ drawn width (0 = no text) */ val minTextFrac: Double = 0.0,
                  /** marks: [x, y, w, h] of the drawn box in page units */ val box: DoubleArray? = null,
-                 /** bitmap pixels per CSS px of the source layout (density × fit) */ val pxPerCss: Double = 0.0)
+                 /** bitmap pixels per CSS px of the source layout (density × fit) */ val pxPerCss: Double = 0.0,
+                 /** the renderer's raw diagnostics (typo: note font sizes; minFontFrac/maxFontFrac: SVG label sizes) */
+                 val diag: JSONObject = JSONObject())
 
     /** Vertical correction for this device's capture (1.0 = square pixels), measured once with a square. */
     @Volatile private var yScale: Double? = null
@@ -153,7 +158,7 @@ class Rasterizer(context: Context) {
                         val c = Canvas(full)
                         c.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
                         view.draw(c)
-                        var cropped = cropToContent(full)
+                        var cropped = cropToContent(full, keepLeft = kind == "md" || kind == "note")
                         // undo this device's non-square capture (see calibrate)
                         val sy = yScale
                         if (sy != null && kotlin.math.abs(sy - 1.0) > 0.02 && kind != "calib")
@@ -166,7 +171,7 @@ class Rasterizer(context: Context) {
                         }
                         out = Result(cropped, w, h, list("notes"), list("warnings"), diag.optDouble("contentFrac", 1.0), diag.optDouble("minTextFrac", 0.0),
                             diag.optJSONArray("box")?.let { a -> DoubleArray(4) { a.getDouble(it) } },
-                            appCtx.resources.displayMetrics.density.toDouble() * dpr)
+                            appCtx.resources.displayMetrics.density.toDouble() * dpr, diag)
                     } catch (t: Throwable) { Log.e("InkRaster", "capture failed", t); err = t }
                     latch.countDown()
                 }

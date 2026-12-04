@@ -144,6 +144,10 @@ class AiRegistry(private val file: File) {
 private const val MARGIN_FRAC = 0.05 // side/bottom margin, fraction of page width
 private const val TOP_FRAC = 0.04    // top margin, fraction of page height
 private const val NOTE_CSS_W = 860.0  // css width of a full-text-width text column (same as exam sheets)
+// box padding + crop padding around that column: a full-width block's bitmap is up to NOTE_CSS_W + this wide, and
+// every text block maps css→page with the same factor maxW / (NOTE_CSS_W + NOTE_CSS_SLACK), never capped per block
+private const val NOTE_CSS_SLACK = 24.0
+private const val BODY_CSS_PX = 26.0  // raster.html #box.md font-size
 private const val GAP_FRAC = 0.015   // clearance kept around existing content, fraction of page width
 
 class CanvasTools(
@@ -289,7 +293,13 @@ class CanvasTools(
             var w = base.coerceIn(page.width * 0.04, maxW)
             // keep SVG labels legible: smallest text at least ~1.6% of the page width (≈ small handwriting)
             val minText = page.width * 0.016
-            if (asked == null && r.minTextFrac > 0 && w * r.minTextFrac < minText) w = minOf(maxW, minText / r.minTextFrac)
+            val bodyFont = BODY_CSS_PX * maxW / (NOTE_CSS_W + NOTE_CSS_SLACK)
+            val lo = r.diag.optDouble("minFontFrac", 0.0); val hi = r.diag.optDouble("maxFontFrac", 0.0)
+            if (asked == null && kind == "svg" && hi > 0) {
+                // a drawing's labels sit near the note's text size: largest ≤ 1.15× body, smallest ≥ 0.6× body
+                if (w * hi > bodyFont * 1.15) w = maxOf(page.width * 0.2, bodyFont * 1.15 / hi)
+                if (w * lo < bodyFont * 0.6) w = minOf(maxW, bodyFont * 0.6 / lo)
+            } else if (asked == null && r.minTextFrac > 0 && w * r.minTextFrac < minText) w = minOf(maxW, minText / r.minTextFrac)
             val maxH = page.height * (1 - TOP_FRAC - MARGIN_FRAC)
             if (w * aspect > maxH) w = maxH / aspect
             val obstacles = page.items.filter { old == null || it !== old.second }.map { it.bounds() }
@@ -302,7 +312,8 @@ class CanvasTools(
                 // text keeps its size: if it doesn't fit here, continue below the content of the next page
                 // (a new page at the end if needed) instead of shrinking or squeezing beside other content
                 spot = findSpot(page.width, page.height, obstacles, w, w * aspect, prefX, prefY)
-                if (spot == null && old != null) spot = Rect(oldRect!!.x, oldRect.y, w, w * aspect)
+                // in place: same top-left, but never past the right margin (a wider block replacing a narrow one)
+                if (spot == null && old != null) spot = Rect(oldRect!!.x.coerceAtMost(page.width * (1 - MARGIN_FRAC) - w).coerceAtLeast(page.width * MARGIN_FRAC), oldRect.y, w, w * aspect)
                     .takeIf { it.bottom <= page.height - page.width * MARGIN_FRAC }
                 while (spot == null && old == null && target < idx + 20) {
                     target += 1
@@ -331,6 +342,7 @@ class CanvasTools(
                 registry.add(id, bytes, kind, source, item, old)
             }
             showWriteResult(write, target)
+            logTypo(id, kind, target, rect, page.width, r)
             val verb = if (old != null && target == idx) "已原位替换" else "已放到"
             "$verb 第 ${target + 1} 页：id=$id，位置 (${rect.x.toInt()}, ${rect.y.toInt()})，尺寸 ${rect.w.toInt()}x${rect.h.toInt()}（页面 ${page.width.toInt()}x${page.height.toInt()}）。$note"
         }
@@ -344,6 +356,27 @@ class CanvasTools(
         return sb.toString()
     }
 
+    /**
+     * One line per placed object (AppLog tag InkTypo) with its text sizes in PAGE units, read by the e2e typography
+     * check: body = prose font sizes, math = inline KaTeX, disp = display formulas' scale vs body math (1 = same),
+     * svgFont = label font sizes; right = right edge vs the page's right margin.
+     */
+    private fun logTypo(id: String, kind: String, pageIdx: Int, rect: Rect, pageW: Double, r: Rasterizer.Result) = runCatching {
+        fun rng(a: org.json.JSONArray?, k: Double) = if (a == null || a.length() < 2) "-" else "%.1f-%.1f".format(a.getDouble(0) * k, a.getDouble(1) * k)
+        val cssPainted = if (r.pxPerCss > 0) r.bitmap.width / r.pxPerCss else r.cssWidth.toDouble()
+        val sb = StringBuilder("id=$id kind=$kind page=${pageIdx + 1} rect=${rect.x.toInt()},${rect.y.toInt()},${rect.w.toInt()},${rect.h.toInt()} pageW=${pageW.toInt()} right=${(rect.right).toInt()}/${(pageW * (1 - MARGIN_FRAC)).toInt()}")
+        val t = r.diag.optJSONObject("typo")
+        if (t != null && cssPainted > 0) {
+            val k = rect.w / cssPainted
+            sb.append(" body=").append(rng(t.optJSONArray("body"), k)).append(" math=").append(rng(t.optJSONArray("math"), k))
+                .append(" disp=").append(rng(t.optJSONArray("disp"), 1.0)).append(" squash=").append(t.optInt("squash", 0)).append(" bodyRef=").append("%.1f".format(BODY_CSS_PX * pageW * (1 - 2 * MARGIN_FRAC) / (NOTE_CSS_W + NOTE_CSS_SLACK)))
+        }
+        if (r.diag.has("maxFontFrac")) sb.append(" svgFont=%.1f-%.1f".format(r.diag.optDouble("minFontFrac") * rect.w, r.diag.optDouble("maxFontFrac") * rect.w))
+        val want = if (r.cssWidth > 0) r.cssHeight.toDouble() / r.cssWidth else 0.0
+        sb.append(" aspect=%.3f".format(r.bitmap.height.toDouble() / r.bitmap.width.coerceAtLeast(1))).append(if (want > 0) "/%.3f".format(want) else "")
+        com.inkagent.AppLog.i("InkTypo", sb.toString())
+    }
+
     class Block2(val md: String, val spaceAfter: Double, val center: Boolean = false)
 
     /**
@@ -355,9 +388,11 @@ class CanvasTools(
         val pageW = onMain { resolve(write).width }
         val maxW = pageW * (1 - 2 * MARGIN_FRAC)
         val colW = (if (args.has("width")) args.optDouble("width") else maxW).coerceIn(maxW * 0.3, maxW)
-        val perCss = maxW / NOTE_CSS_W
-        val cssW = (colW / perCss).toInt()
+        val perCss = maxW / (NOTE_CSS_W + NOTE_CSS_SLACK)
+        val cssW = (colW / perCss - NOTE_CSS_SLACK).toInt()
         val r = raster.render("note", md, cssW)
+        val cssPaintedR = if (r.pxPerCss > 0) r.bitmap.width / r.pxPerCss else r.cssWidth.toDouble()
+        if (cssPaintedR > cssW + NOTE_CSS_SLACK + 2) com.inkagent.AppLog.i("InkTypo", "note overflow css=${cssPaintedR.toInt()} col=$cssW (block maps at its own scale → smaller)")
         // too tall for what's left of this page: flow it paragraph by paragraph (no half-empty pages)
         if (!args.has("replace") && !args.has("x") && !args.has("y") && colW >= maxW - 1) {
             val aspect0 = r.bitmap.height.toDouble() / r.bitmap.width.coerceAtLeast(1)
@@ -401,9 +436,12 @@ class CanvasTools(
 
     /** LaTeX with Chinese \text{…} → markdown: \text runs become prose, the rest inline math; pure-math lines stay display. */
     fun latexToNote(src: String): String? {
-        if (!Regex("[\u4e00-\u9fff]").containsMatchIn(src)) return null
+        if (!CJK_IDEO.containsMatchIn(src)) return null
         return src.split(Regex(if (src.contains("\\begin")) "\n\\s*\n" else "\n\\s*\n|\\\\\\\\(\\[[^\\]]*\\])?")).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n") { line ->
-            if (!line.contains("\\text{")) return@joinToString "$$$line$$"
+            // a line without Chinese stays a display formula; Chinese inside \text{}/\textbf{}/\mbox{}… or bare in
+            // math mode becomes paragraph text (bold for \textbf/\mathbf) with the math between it inline — one text
+            // size and normal wrapping instead of a KaTeX line that can't wrap (same rules as mdmath.js texProse)
+            if (!CJK_ANY.containsMatchIn(line)) return@joinToString "$$$line$$"
             val out = StringBuilder(); val math = StringBuilder(); var i = 0
             fun flush() {
                 val pad = Regex("""^(\\[ ,;:!]|\\q?quad|~|\s)+|(\\[ ,;:!]|\\q?quad|~|\s)+$""")
@@ -412,22 +450,39 @@ class CanvasTools(
                 math.setLength(0)
             }
             while (i < line.length) {
-                if (line.startsWith("\\text{", i)) {
-                    var d = 1; var j = i + 6
-                    while (j < line.length && d > 0) { if (line[j] == '{') d++ else if (line[j] == '}') d--; if (d > 0) j++ }
-                    val inner = line.substring(i + 6, minOf(j, line.length))
-                    if (inner.any { it.code > 0x7f } || inner.isBlank()) {
-                        flush(); out.append(inner.replace("\\quad", "　").replace("\\ ", " ").replace("\\,", " ")); i = j + 1
-                    } else { math.append(line, i, minOf(j + 1, line.length)); i = j + 1 }
+                val cmd = PROSE_CMD.find(line.substring(i))
+                if (cmd != null) {
+                    val rest = line.substring(i)
+                    var d = 1; var j = cmd.value.length
+                    while (j < rest.length && d > 0) { if (rest[j] == '{') d++ else if (rest[j] == '}') d--; if (d > 0) j++ }
+                    val inner = rest.substring(cmd.value.length, minOf(j, rest.length))
+                    val bold = cmd.groupValues[1].endsWith("bf")
+                    if (CJK_ANY.containsMatchIn(inner) || inner.isBlank()) {
+                        flush()
+                        val t = inner.replace("\\quad", "　").replace("\\ ", " ").replace("\\,", " ")
+                        out.append(if (bold && t.isNotBlank()) t.takeWhile { it.isWhitespace() } + "**${t.trim()}**" + t.takeLastWhile { it.isWhitespace() } else t)
+                    } else math.append(rest, 0, minOf(j + 1, rest.length))
+                    i += j + 1
                 } else if (line.startsWith("\\quad", i) || line.startsWith("\\qquad", i)) {
-                    if (math.isNotBlank()) math.append(if (line.startsWith("\\qquad", i)) "\\qquad" else "\\quad")
-                    else out.append("　")
-                    i += if (line.startsWith("\\qquad", i)) 6 else 5
-                } else { math.append(line[i]); i++ }
+                    val q = line.startsWith("\\qquad", i)
+                    if (math.isNotBlank()) math.append(if (q) "\\qquad" else "\\quad") else out.append("　")
+                    i += if (q) 6 else 5
+                } else if (CJK_ANY.matches(line[i].toString())) { flush(); out.append(line[i]); i++ }
+                else { math.append(line[i]); i++ }
             }
-            flush(); out.toString().replace(Regex(" {2,}"), " ").trim()
+            // **A**$m$**B** → **A$m$B**: one bold run across the inline math between bold pieces
+            flush(); proseTidy(out.toString())
         }
     }
+    /** **A** $m$ **B** → **A $m$ B**, and a space between a Chinese character and inline math (mdmath.js proseTidy). */
+    fun proseTidy(s: String): String = s.replace(Regex(" {2,}"), " ").replace("****", "")
+        .replace(Regex("""\*\*(\s*(?:\$[^$]+\$\s*)+)\*\*"""), "$1")
+        .replace(Regex("""([\u4e00-\u9fff])\$(?=[^$\s][^$]*\$)"""), "$1 \\$")
+        .replace(Regex("""(\$[^$\s][^$]*\$)(?=[\u4e00-\u9fff])"""), "$1 ")
+        .replace(Regex(" {2,}"), " ").trim()
+    private val CJK_IDEO = Regex("[\u4e00-\u9fff]")
+    private val CJK_ANY = Regex("[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
+    private val PROSE_CMD = Regex("^\\\\(text|textrm|textnormal|textsf|textit|textbf|mbox|hbox|mathrm|mathbf|mathsf|mathit)\\s*\\{")
 
     /**
      * Lay out markdown blocks (problems, a title…) top to bottom as an exam sheet: full text width, each block
@@ -475,7 +530,7 @@ class CanvasTools(
                     fun measure(pg: Page): Pair<Double, Double> {
                         val maxW = pg.width * (1 - 2 * MARGIN_FRAC)
                         val cssPainted = if (r.pxPerCss > 0) r.bitmap.width / r.pxPerCss else r.cssWidth.toDouble()
-                        val w = minOf(maxW, cssPainted * maxW / cssW)
+                        val w = minOf(maxW, cssPainted * maxW / (cssW + NOTE_CSS_SLACK))
                         val maxH = pg.height * (1 - TOP_FRAC) - pg.width * MARGIN_FRAC
                         val h = minOf(w * aspect, maxH)
                         return (h / aspect) to h
@@ -493,9 +548,11 @@ class CanvasTools(
                     }
                     val m = page.width * MARGIN_FRAC
                     val maxW = page.width - 2 * m
-                    e.agentInsertImage(idx, bytes, Rect(if (b.center) m + (maxW - w) / 2 else m, top, w, h)) { item ->
+                    val rect = Rect(if (b.center) m + (maxW - w) / 2 else m, top, w, h)
+                    e.agentInsertImage(idx, bytes, rect) { item ->
                         registry.add(id, bytes, kind, b.md.take(400), item)
                     }
+                    logTypo(id, kind, idx, rect, page.width, r)
                     y = top + h + b.spaceAfter
                 }
             } catch (ex: Exception) {

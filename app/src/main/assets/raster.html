@@ -23,6 +23,9 @@ html{-webkit-text-size-adjust:none;text-size-adjust:none;}
 #box.note{color:#1a4fd0;} #box.note .katex-display>.katex{text-align:left;} #box.note .katex-display{text-align:left;}
 #box.md p{margin:0 0 .5em;} #box.md ol,#box.md ul{margin:.15em 0 .5em;padding-left:1.5em;} #box.md h1,#box.md h2,#box.md h3{margin:.15em 0 .4em;font-size:1.14em;font-weight:600;letter-spacing:.02em;} #box.md .katex-display{margin:.5em 0 .6em;} #box.md .ttl{text-align:center;font-size:1.35em;font-weight:600;margin-bottom:.3em;} #box.md .sub{text-align:center;color:#555;font-size:.85em;margin-bottom:.6em;}
 #box:not(.md) .katex-display{margin:0 !important;}
+/* notes: one text size per page — headings are bold body text, display formulas sit at body size with one fixed indent */
+#box.note h1,#box.note h2,#box.note h3,#box.note h4{font-size:1em;font-weight:600;letter-spacing:0;margin:.2em 0 .35em;}
+#box.note .katex-display{padding-left:2em;}
 /* tall inline math (\dfrac, \displaystyle) must not touch the line above/below */
 #box.md .katex-html>.base:has(.mfrac),#box.md .katex-html>.base:has(.op-limits),#box.md .katex-html>.base:has(.op-symbol.large-op){margin:.32em 0;}
 .err{color:#c62828;font-family:monospace;font-size:28px;white-space:pre-wrap;}
@@ -36,7 +39,7 @@ html{-webkit-text-size-adjust:none;text-size-adjust:none;}
 /* InkAgent off-screen renderer: latex | svg | plot.
    Raster.done(id, cssW, cssH, fit, diagJson) once the box is laid out. diag = {notes:[], warnings:[]} */
 var SVGNS='http://www.w3.org/2000/svg';
-window.INLINE_TEXTSTYLE=true;
+window.INLINE_TEXTSTYLE=true; window.NOTE_UNIFORM=true; window.NOTE_PROSE=true;
 var diag;
 function note(s){diag.notes.push(s);}
 function warn(s){diag.warnings.push(s);}
@@ -292,6 +295,20 @@ function buildPlot(spec, box){
 }
 
 /* ---------- svg post-processing: never clip, report overlaps ---------- */
+// Text in a drawing is drawn at the SVG's own scale, so it never matches the note's text size. Sentences and
+// hand-built formulas (a lone ∑ glyph with limits placed around it) belong in canvas_write_text. Squashing
+// attributes (textLength/lengthAdjust, preserveAspectRatio=none) are dropped so letters keep their shape.
+function checkSvgText(svg){
+  svg.removeAttribute('preserveAspectRatio');
+  svg.querySelectorAll('[textLength],[lengthAdjust]').forEach(function(e){ e.removeAttribute('textLength'); e.removeAttribute('lengthAdjust'); });
+  var shapes=svg.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,image').length, longest='', ops=0;
+  svg.querySelectorAll('text').forEach(function(t){ var s=(t.textContent||'').trim();
+    if((s.match(/[\u4e00-\u9fff]/g)||[]).length>(longest.match(/[\u4e00-\u9fff]/g)||[]).length) longest=s;
+    if(/^[∑∏∫∮√⋃⋂]+$/.test(s)) ops++; });
+  var cjk=(longest.match(/[\u4e00-\u9fff]/g)||[]).length;
+  if(cjk>=12||ops>0||(shapes===0&&cjk>=6))
+    throw new Error('这张 SVG 主要是文字或公式（'+(ops?'用文字拼的求和/积分号':'「'+longest.slice(0,14)+'…」')+'），画出来的字号和页面上其他文字对不上、还会被压扁。成段的中文和公式请用 canvas_write_text 写（$…$ 行内、$$…$$ 单独成行），它与正文同字号、自动换行；SVG 只画图形，图里的标签保持简短（几个字）。');
+}
 function fitSvg(svg, widthPx, quiet){
   if(!svg.getAttribute('xmlns')) svg.setAttribute('xmlns',SVGNS);
   var vbA=svg.getAttribute('viewBox'), vb=null;
@@ -320,6 +337,13 @@ function fitSvg(svg, widthPx, quiet){
   var px=svg.getBoundingClientRect().width/(R-L), cw=(bb.w+2*m)*px;
   var mh=texts.reduce(function(a,o){return Math.min(a,o.r.h);},1e9);
   if(texts.length&&cw>0) diag.minTextFrac=mh/cw;
+  // label font sizes as a fraction of the drawn width (the app sizes the drawing so labels sit near the body size)
+  var fmin=1e9, fmax=0;
+  svg.querySelectorAll('text').forEach(function(t){ if(!(t.textContent||'').trim()) return; var m=t.getScreenCTM(); if(!m) return;
+    var sy=Math.hypot(m.c,m.d), sx=Math.hypot(m.a,m.b), f=parseFloat(getComputedStyle(t).fontSize)*sy;
+    if(sy>0&&Math.abs(sx/sy-1)>0.03) warn('文字「'+(t.textContent||'').trim().slice(0,12)+'」被非等比缩放（会显得扁或瘦），去掉它所在组的不等比 scale');
+    if(f>0){ fmin=Math.min(fmin,f); fmax=Math.max(fmax,f); } });
+  if(fmax>0&&cw>0){ diag.minFontFrac=fmin/cw; diag.maxFontFrac=fmax/cw; }
   var hits=0;
   for(var i=0;i<texts.length&&hits<4;i++) for(var j=i+1;j<texts.length&&hits<4;j++){
     var a=texts[i].r, b2=texts[j].r, ov=overlap(a,b2);
@@ -339,15 +363,42 @@ function smartQuotes(box){
     if(t.nodeValue.indexOf('"')<0) continue;
     t.nodeValue=t.nodeValue.replace(/"/g,function(){ var q=open?'\u201c':'\u201d'; open=!open; return q; }); }
 }
-// A display formula wider than the text column is scaled down on its own, so the body text never shrinks.
-function fitWideDisplays(box){
-  var cw=box.clientWidth-parseFloat(getComputedStyle(box).paddingLeft)-parseFloat(getComputedStyle(box).paddingRight);
+// A display formula wider than the text column: drop its indent, then set it in a smaller font size (KaTeX is all em,
+// so this re-lays it out natively, uniformly), never below 80%; only if that still doesn't fit, scale that one formula
+// uniformly with a transform and reserve its scaled height. No CSS zoom: some Android WebViews paint zoomed KaTeX
+// squashed. The body text never shrinks.
+function mathWidth(k){ var rg=document.createRange(); rg.selectNodeContents(k.querySelector('.katex-html')||k); return rg.getBoundingClientRect().width; }
+function fitWideDisplays(box, dg){
+  var cs=getComputedStyle(box), cw=box.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);
   var n=0, minZ=1;
   box.querySelectorAll('.katex-display').forEach(function(d){
-    var k=d.querySelector('.katex')||d; var sw=k.scrollWidth;
-    if(sw>cw+1){ var z=Math.max(0.55,(cw-2)/sw); d.style.zoom=z.toFixed(3); n++; minZ=Math.min(minZ,z); }
+    var k=d.querySelector('.katex')||d; var ind=parseFloat(getComputedStyle(d).paddingLeft)||0;
+    var w=mathWidth(k); if(w+ind<=cw+1) return;
+    d.style.paddingLeft='0'; if(w<=cw+1) return;
+    var z=Math.max(0.8,(cw-2)/w); d.style.fontSize=z.toFixed(3)+'em';
+    var w2=mathWidth(k), s=1;
+    if(w2>cw+1){ s=Math.max(0.5,(cw-2)/w2); var hh=k.getBoundingClientRect().height;
+      k.style.transformOrigin='0 0'; k.style.transform='scale('+s.toFixed(4)+')'; k.style.height=hh+'px'; d.style.height=(hh*s).toFixed(1)+'px'; d.setAttribute('data-s',s.toFixed(4)); }
+    n++; minZ=Math.min(minZ,z*s);
   });
-  if(n) diag.notes.push(n+' 个独立公式比栏宽，已单独缩小到 '+Math.round(minZ*100)+'%（正文字号不变）。若想公式也保持原大，下次把长式子用 aligned 或在等号处拆成几行。');
+  if(n) dg.notes.push(n+' 个独立公式比栏宽，已单独缩小到 '+Math.round(minZ*100)+'%（正文字号不变）。若想公式也保持原大，下次把长式子用 aligned 或在等号处拆成几行。');
+}
+// Typography of a laid-out note in css px (before the capture fit): prose font sizes, KaTeX font sizes and each
+// display formula's scale relative to the body. The host turns these into page units for its InkTypo check.
+function noteTypo(box){
+  var bodyFs=parseFloat(getComputedStyle(box).fontSize), body=[], math=[], disp=[];
+  var tw=document.createTreeWalker(box,NodeFilter.SHOW_TEXT,null,false), t;
+  while((t=tw.nextNode())){ var p=t.parentElement; if(!p||!t.nodeValue.trim()||p.closest('.katex')) continue;
+    if(/[\u4e00-\u9fff]/.test(t.nodeValue)) body.push(parseFloat(getComputedStyle(p).fontSize)); }
+  box.querySelectorAll('.katex').forEach(function(k){ var fs=parseFloat(getComputedStyle(k).fontSize);
+    var dd=k.closest('.katex-display'); var s=dd&&dd.getAttribute('data-s')?parseFloat(dd.getAttribute('data-s')):1;
+    if(dd) disp.push(fs*s/(bodyFs*1.07)); else math.push(fs); });
+  function rng(a){ return a.length?[Math.min.apply(null,a),Math.max.apply(null,a)]:[]; }
+  // anything scaled non-uniformly (CSS zoom, or a transform with x-scale ≠ y-scale) would look squashed
+  var sq=0; box.querySelectorAll('*').forEach(function(e){ var c=getComputedStyle(e);
+    if(c.zoom&&c.zoom!=='1'&&c.zoom!=='normal') sq++;
+    if(c.transform&&c.transform!=='none'){ var m=new DOMMatrix(c.transform); if(Math.abs(Math.hypot(m.a,m.b)-Math.hypot(m.c,m.d))>0.01) sq++; } });
+  return {base:bodyFs, body:rng(body), math:rng(math), disp:rng(disp), n:disp.length, squash:sq};
 }
 var activeRenderId = null;
 function render(id, kind, src, widthPx, vw, vh){
@@ -365,7 +416,6 @@ function render(id, kind, src, widthPx, vw, vh){
       box.className=kind==='note'?'md note':'md'; box.style.width=(widthPx||1000)+'px';
       box.innerHTML=renderWithMath(src);
       smartQuotes(box);
-      fitWideDisplays(box);
     } else if(kind==='calib'){
       box.innerHTML='<div style="width:300px;height:300px;background:#000"></div>';
     } else if(kind==='latex'){
@@ -387,6 +437,7 @@ function render(id, kind, src, widthPx, vw, vh){
       var svg2=box.querySelector('svg');
       if(!svg2) throw new Error('没有找到 <svg> 元素');
       svg2.querySelectorAll('script,foreignObject').forEach(function(e){e.remove();});
+      checkSvgText(svg2);
       fitSvg(svg2, widthPx);
     }
   }catch(e){
@@ -395,6 +446,7 @@ function render(id, kind, src, widthPx, vw, vh){
   }
   var finish=function(){
     if(!current()) return;
+    if((kind==='md'||kind==='note')&&!renderDiag.error){ fitWideDisplays(box, renderDiag); renderDiag.typo=noteTypo(box); }
     requestAnimationFrame(function(){
       if(!current()) return;
       var r=box.getBoundingClientRect();

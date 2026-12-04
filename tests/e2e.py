@@ -615,7 +615,53 @@ def main():
     safe(run_overlay, W, H)
     safe(run_editor, W, H)
     safe(run_pickers, W, H, ex)
+    safe(run_typography, ex)
     return finish()
+
+# v0.6.29: the user's Cramer's-rule answer (Honor tablet photo): step blocks came out at different sizes, the
+# formulas tiny and squashed. Same mix of tool calls the model made; every placed block logs InkTypo sizes.
+TYPO_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 150"><text x="0" y="22" font-size="17" font-weight="bold">'
+            '第二步：乘开取分量。由 x = A⁻¹b，第 i 个分量为</text><text x="0" y="98" font-size="15" textLength="18" lengthAdjust="spacingAndGlyphs">xᵢ =</text>'
+            '<text x="52" y="104" font-size="30" textLength="16" lengthAdjust="spacingAndGlyphs">∑</text><text x="70" y="98" font-size="15">Aⱼᵢbⱼ</text></svg>')
+TYPO_STEPS = [
+    ('canvas_write_text', {'text': '**第一步：$A^{-1}=\\frac{1}{|A|}A^*$。** 代数余子式矩阵的转置 $A^*=(A_{ji})$ 满足 $A^*A=|A|I$：它的第 $i$ 行第 $j$ 列的元素是 $\\sum_{k=1}^n A_{ki}a_{kj}$，$i=j$ 时正是 $|A|$ 按第 $j$ 列的展开，$i\\ne j$ 时是两列相同的行列式，为 $0$。故 $|A|\\ne0$ 时 $A$ 可逆且 $A^{-1}=A^*/|A|$——页面上那个矩阵的第 $i$ 行是 $(A_{1i},A_{2i},\\dots,A_{ni})$，注意代数余子式要按列取、写进行里（转置）。'}),
+    ('canvas_draw_svg', {'svg': TYPO_SVG}),
+    ('canvas_write_text', {'text': '**第二步：乘开取分量。** 由 $x=A^{-1}b$，第 $i$ 个分量为\n\n$$x_i=\\frac{1}{|A|}\\sum_{j=1}^n A_{ji}b_j$$'}),
+    ('canvas_write_latex', {'latex': '\\textbf{第三步：这个和就是 }D_i\\textbf{。把 }|A|\\textbf{ 的第 }i\\textbf{ 列换成 }b\\textbf{ 得到 }D_i\\textbf{，沿第 }i\\textbf{ 列展开}\\\\ D_i=\\sum_{j=1}^n b_j(-1)^{i+j}M_{ji}'}),
+    ('canvas_write_text', {'text': '其中 $M_{ji}$ 是 $D_i$ 划去第 $j$ 行、第 $i$ 列后的余子式，于是 $(-1)^{i+j}M_{ji}=A_{ji}$，即 $D_i=\\sum_{j=1}^n A_{ji}b_j$。\n\n$$\\textbf{补充：}\\text{当 }|A|=0\\text{ 时克莱姆法则不适用，方程组可能无解，也可能有无穷多解}$$'}),
+    ('canvas_write_text', {'text': '# 第四步：合并\n\n比较第二步与第三步，得 $x_i=\\frac{D_i}{|A|}$（$i=1,\\dots,n$）。\n\n$$x_i=\\frac{1}{|A|}\\sum_{j=1}^{n}b_jA_{ji}=\\frac{1}{|A|}\\left(b_1A_{1i}+b_2A_{2i}+\\cdots+b_nA_{ni}\\right)=\\frac{D_i}{|A|},\\qquad i=1,2,\\dots,n$$'}),
+]
+
+def run_typography(ex):
+    res = []
+    for tool, args in TYPO_STEPS:
+        r = exec_tool(ex, tool, args)
+        res.append((tool, r)); note(f'typo {tool} -> {r[:160]}')
+    svg = [r for t, r in res if t == 'canvas_draw_svg'][0]
+    check('typo: prose/formula SVG refused, pointed to canvas_write_text', svg.startswith('ERROR') and 'canvas_write_text' in svg, svg[:200])
+    ok = [r for t, r in res if t != 'canvas_draw_svg']
+    check('typo: all text blocks written', all(r.startswith('OK') for r in ok), ' | '.join(r[:60] for r in ok))
+    ids = set(re.findall(r'ai[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', ' '.join(ok)))
+    time.sleep(2); shot('typo_cramer')
+    log = adb('shell run-as com.inkagent cat files/applog.txt', timeout=30) or ''
+    lines = [l for l in log.splitlines() if 'InkTypo' in l and ' id=' in l and any(f'id={i} ' in l for i in ids)]
+    note('InkTypo: ' + ' || '.join(l.split('InkTypo', 1)[1].strip()[:220] for l in lines))
+    def rng(l, k):
+        m = re.search(rf' {k}=([\d.]+)-([\d.]+)', l)
+        return (float(m.group(1)), float(m.group(2))) if m else None
+    bodies = [b for l in lines for b in (rng(l, 'body') or ())]
+    ref = [float(m.group(1)) for l in lines for m in [re.search(r'bodyRef=([\d.]+)', l)] if m]
+    ref = ref[0] if ref else 0
+    check('typo: every block logged its sizes', len(lines) >= len(ok), f'{len(lines)} lines for {len(ok)} blocks')
+    check('typo: all text blocks the same body size (±10% of the page body size)', bool(bodies) and ref > 0 and all(abs(b / ref - 1) <= 0.10 for b in bodies),
+          f'ref={ref} body={sorted(set(bodies))}')
+    disp = [d for l in lines for d in (rng(l, 'disp') or ())]
+    check('typo: display formulas at body math size (only the over-wide one ≥ 80%)', bool(disp) and all(0.8 <= d <= 1.15 for d in disp) and sum(1 for d in disp if d >= 0.99) >= 2,
+          f'disp={sorted(set(disp))}')
+    sq = [int(m.group(1)) for l in lines for m in [re.search(r'squash=(\d+)', l)] if m]
+    check('typo: nothing non-uniformly scaled (no squashed formulas)', bool(sq) and not any(sq), f'squash={sq}')
+    rt = [tuple(map(int, m.groups())) for l in lines for m in [re.search(r'right=(\d+)/(\d+)', l)] if m]
+    check('typo: no block past the right page margin', bool(rt) and all(a <= b + 1 for a, b in rt), f'right={rt}')
 
 def color_near(scr, x, y, rgb, r=10, tol=60):
     """Some pixel within r (vertically and horizontally) of (x, y) within tol of rgb on every channel."""
