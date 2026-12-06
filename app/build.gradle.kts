@@ -26,8 +26,8 @@ android {
         applicationId = "com.inkagent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.6.29"
+        versionCode = 46
+        versionName = "0.6.30"
         // Built-in ClinePass key: injected at build time from the CI secret (env INK_BUILTIN_KEY), XOR-masked
         // with a per-build random pad so the plain key never appears in the dex/strings. Never committed;
         // local builds without the env get an empty key (no built-in provider).
@@ -36,6 +36,12 @@ android {
         val masked = builtinKey.toByteArray(Charsets.UTF_8).mapIndexed { i, b -> (b.toInt() xor pad[i].toInt()) and 0xff }
         buildConfigField("String", "BK_A", "\"" + masked.joinToString("") { "%02x".format(it) } + "\"")
         buildConfigField("String", "BK_B", "\"" + pad.joinToString("") { "%02x".format(it) } + "\"")
+        // v0.6.30: built-in BearLab AI key (secret BEARLAB_KEY → env INK_BEARLAB_KEY), masked the same way.
+        val bearlabKey = (System.getenv("INK_BEARLAB_KEY") ?: "").trim()
+        val blPad = ByteArray(bearlabKey.toByteArray(Charsets.UTF_8).size).also { SecureRandom().nextBytes(it) }
+        val blMasked = bearlabKey.toByteArray(Charsets.UTF_8).mapIndexed { i, b -> (b.toInt() xor blPad[i].toInt()) and 0xff }
+        buildConfigField("String", "BL_A", "\"" + blMasked.joinToString("") { "%02x".format(it) } + "\"")
+        buildConfigField("String", "BL_B", "\"" + blPad.joinToString("") { "%02x".format(it) } + "\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }

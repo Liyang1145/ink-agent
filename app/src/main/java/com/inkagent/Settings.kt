@@ -13,7 +13,25 @@ import org.json.JSONArray
 class Settings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    init { runCatching { seedBuiltin() } }
+    init { runCatching { seedBuiltin() }; runCatching { seedBearlab() } }
+
+    /**
+     * v0.6.30: the user asked for a build preconfigured with their BearLab AI key and model gpt-6.2-sol.
+     * When this build carries the built-in BearLab key: give the BearLab provider the marker (unless the user
+     * already typed their own BearLab key there) and select BearLab + gpt-6.2-sol, once. Other providers and
+     * their keys (DeepSeek, ClinePass, custom) are left untouched, so the user can switch back in 设置.
+     */
+    private fun seedBearlab() {
+        if (prefs.getBoolean(SEED_BEARLAB, false) || !BuiltinKey.bearlabAvailable) return
+        val list = providers
+        prefs.edit().putBoolean(SEED_BEARLAB, true).apply()
+        val base = list.firstOrNull { it.id == "bearlab" } ?: defaults().first { it.id == "bearlab" }
+        val key = if (base.apiKey.isBlank() || BuiltinKey.isMarker(base.apiKey)) BuiltinKey.BEARLAB_MARKER else base.apiKey
+        val bl = base.copy(apiKey = key, models = listOf(BuiltinKey.BEARLAB_MODEL) + base.models.filter { it != BuiltinKey.BEARLAB_MODEL })
+        providers = if (list.any { it.id == "bearlab" }) list.map { if (it.id == "bearlab") bl else it } else listOf(bl) + list
+        providerId = "bearlab"; model = BuiltinKey.BEARLAB_MODEL; effort = "default"
+        AppLog.i("Settings", "built-in BearLab key prefilled and selected (${BuiltinKey.BEARLAB_MODEL}); other providers kept")
+    }
 
     /**
      * v0.6.27: works out of the box with the built-in ClinePass key. Only when the user has no key on any
@@ -46,6 +64,14 @@ class Settings(context: Context) {
                 prefs.edit().putBoolean("seed_clinepass", true).apply()
                 if (list.none { it.id == "clinepass" }) {
                     val out = list + defaults().filter { it.id == "clinepass" }
+                    providers = out; return out
+                }
+            }
+            // one-time (v0.6.30): BearLab AI preset (OpenAI-compatible relay at bearlab.ai/v1)
+            if (!prefs.getBoolean("seed_bearlab", false)) {
+                prefs.edit().putBoolean("seed_bearlab", true).apply()
+                if (list.none { it.id == "bearlab" }) {
+                    val out = defaults().filter { it.id == "bearlab" } + list
                     providers = out; return out
                 }
             }
@@ -202,6 +228,9 @@ class Settings(context: Context) {
         fun defaultModels(id: String): List<String> = defaults().firstOrNull { it.id == id }?.models ?: emptyList()
 
         fun defaults() = listOf(
+            // BearLab AI (bearlab.ai, OpenAI-compatible relay; GPT-6.x "sol/astra/terra" models). v0.6.30 builds carry
+            // the user's key built in (marker builtin:bearlab) and select gpt-6.2-sol.
+            Provider("bearlab", "BearLab AI", Protocol.OPENAI_CHAT, "https://bearlab.ai/v1", "", BEARLAB_MODELS),
             Provider("deepseek", "DeepSeek", Protocol.ANTHROPIC_MESSAGES, "https://api.deepseek.com/anthropic", "",
                 listOf("deepseek-flash", "deepseek-v4-pro")),
             // ClinePass (api.cline.bot, OpenAI-compatible): fill in your key in 模型设置; dsf = DeepSeek V4.1 Flash
@@ -209,6 +238,8 @@ class Settings(context: Context) {
                 PASS_MODELS),
         )
         const val SEED_BUILTIN = "seed_builtin_clinepass_v0627"
+        const val SEED_BEARLAB = "seed_builtin_bearlab_v0630"
+        val BEARLAB_MODELS = listOf("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra")
         val PASS_MODELS = listOf("cline-pass/deepseek-v4.1-flash-1017", "cline-pass/deepseek-v4.1-flash", "cline-pass/deepseek-v4-pro", "cline-pass/glm-5.3", "cline-pass/kimi-k3")
     }
 }

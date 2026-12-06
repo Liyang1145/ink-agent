@@ -39,7 +39,13 @@ class ToolRegistry {
             r.deny = { n, a -> parent.deny(n, a) }
         }
     }
-    fun schemas() = tools.values.filter { !hidden(it.name) }.map { it.schema() }
+    /**
+     * v0.6.30: always the full, fixed list in registration order. Tools switched off by the user (canvas access)
+     * stay in the list and are refused in [execute]; dropping them from the request changed the tool block, which
+     * sits at the very front of the cached prompt, and re-billed the whole conversation as uncached (Codex CLI
+     * keeps its tool list stable within a session for the same reason).
+     */
+    fun schemas() = tools.values.map { it.schema() }
     fun execute(name: String, rawArgs: String, signal: CancelSignal): ToolResult {
         val tool = tools[name] ?: return ToolResult.error("未知工具：$name")
         val args = try { if (rawArgs.isBlank()) JSONObject() else JSONObject(rawArgs) }
@@ -79,7 +85,14 @@ class Agent(
     private val listener: AgentListener,
     /** ¥ cost of one call's usage for a model, or null when the model has no price entry. */
     private val pricer: (String, Usage) -> Double? = { _, _ -> null },
+    /** UI-state note to append before a new user message (context/note event body), or null when unchanged. */
+    private val contextNote: (Session) -> JSONObject? = { null },
+    /** prompt_cache_key for OpenAI-style providers; null = derived from the session id (stable for the session). */
+    private val cacheKey: (() -> String)? = null,
 ) {
+    /** Codex CLI sends prompt_cache_key = its conversation id so a relay/upstream routes every request of a
+     *  conversation to the same cache. Same here: one key per session. */
+    private fun withCacheKey(cfg: CallConfig): CallConfig = cfg.copy(cacheKey = cacheKey?.invoke() ?: "inkagent-${session.id}")
     /** dsh Inbox: prompts awaiting their own turn, and steering for the next step. */
     private val nextTurn = ArrayDeque<UserInput>()
     private val nextStep = ArrayDeque<UserInput>()
@@ -114,15 +127,28 @@ class Agent(
                 if (transcript.isBlank()) throw LlmException("还没有可压缩的对话")
                 emit("compact/start", JSONObject().put("chars", transcript.length))
                 val cfg = callConfig() ?: throw LlmException("还没有配置模型")
-                val sys = COMPACT_SYSTEM
-                val ask = "下面是到目前为止的完整对话记录。请按要求压缩成摘要。" + (if (focus.isNotBlank()) "\n用户特别要求：$focus" else "") +
-                    "\n\n<对话记录>\n$transcript\n</对话记录>"
-                val gen = Llm.adapter(cfg.provider).generate(cfg, sys, listOf(Message(Role.USER, listOf(Block.Text(ask)))), emptyList(), sig) { }
+                // v0.6.30: like Codex CLI, summarise by appending the request to the normal conversation (same system
+                // prompt, tools and history), so the summarising call itself reads the whole conversation from the
+                // prompt cache. Falls back to the old standalone transcript request if that fails (e.g. too long).
+                val wishes = if (focus.isNotBlank()) "\n用户特别要求：$focus" else ""
+                var gen: Generated? = null
+                var how = "inline"
+                runCatching {
+                    val hist = session.deriveMessages() + Message(Role.USER, listOf(Block.Text(COMPACT_INLINE + wishes)))
+                    val g = Llm.adapter(cfg.provider).generate(withCacheKey(cfg), systemPrompt(), hist, tools.schemas(), sig) { }
+                    if (g.content.filterIsInstance<Block.Text>().joinToString("") { it.text }.isNotBlank()) gen = g
+                }.onFailure { if (sig.cancelled) throw it; com.inkagent.AppLog.w("InkAgent", "inline compact failed, using transcript: ${it.message}") }
+                if (gen == null) {
+                    how = "transcript"
+                    val ask = "下面是到目前为止的完整对话记录。请按要求压缩成摘要。" + wishes + "\n\n<对话记录>\n$transcript\n</对话记录>"
+                    gen = Llm.adapter(cfg.provider).generate(cfg, COMPACT_SYSTEM, listOf(Message(Role.USER, listOf(Block.Text(ask)))), emptyList(), sig) { }
+                }
+                val g = gen!!
                 sig.throwIfCancelled()
-                val summary = gen.content.filterIsInstance<Block.Text>().joinToString("") { it.text }.trim()
+                val summary = g.content.filterIsInstance<Block.Text>().joinToString("") { it.text }.trim()
                 if (summary.isEmpty()) throw LlmException("模型没有返回摘要")
-                val d = JSONObject().put("summary", summary).put("chars", transcript.length).put("model", cfg.model)
-                gen.usage?.let { u -> d.put("usage", u.toJson()) }
+                val d = JSONObject().put("summary", summary).put("chars", transcript.length).put("model", cfg.model).put("how", how)
+                g.usage?.let { u -> d.put("usage", u.toJson()) }
                 emit("context/compact", d)
             } catch (e: Exception) {
                 val msg = if (sig.cancelled) "已取消" else (e.message ?: e.javaClass.simpleName)
@@ -175,7 +201,7 @@ class Agent(
                 val t = CallTiming { ph, info -> listener.onChunk(Chunk.Phase(ph, info)) }
                 Llm.timing.set(t)
                 try {
-                    val g = Llm.adapter(cfg.provider).generate(cfg, systemPrompt(), session.deriveMessages(),
+                    val g = Llm.adapter(cfg.provider).generate(withCacheKey(cfg), systemPrompt(), session.deriveMessages(),
                         tools.schemas(), sig) { c ->
                         when (c) {
                             is Chunk.ReasoningDelta -> if (t.firstReason < 0) t.firstReason = t.now()
@@ -235,6 +261,7 @@ class Agent(
                 synchronized(lock) { while (nextStep.isNotEmpty()) claimed.add(nextStep.removeFirst()) }
                 emit("step/start", JSONObject().put("turn", turn).put("step", step))
                 listener.onStepStart(turn, step)
+                if (claimed.any { it.kind == null }) runCatching { contextNote(session) }.getOrNull()?.let { emit("context/note", it) }
                 for (m in claimed) emit("user/message", JSONObject().put("id", m.id).put("steer", step > 1).put("content", Block.listToJson(m.content))
                     .apply { m.kind?.let { put("kind", it) } })
                 claimed = mutableListOf()
@@ -277,6 +304,14 @@ class Agent(
         }
     }
 }
+
+private const val COMPACT_INLINE = """【压缩上下文】这是系统请求，不是用户的新问题。不要调用任何工具，也不要回答之前的问题。请把到目前为止的整段对话压缩成一份摘要，之后对话里只保留这份摘要，你要只看摘要也能无缝继续。
+要求：
+- 保留：用户的目标、偏好和明确要求；正在讨论的题目（题干要点、已知条件）；已经得出的结论、答案、关键推导；用户犯过的错误及纠正；尚未完成的事项。
+- 保留画布状态：你在第几页写/画了什么，对象 id（如 replace 用到的 id），位置大意。
+- 公式用 LaTeX（$...$）。中文书写，分小标题和要点，紧凑，不寒暄，不评价对话本身。
+- 不要编造没有的内容；图片只写「用户发了图片（内容见描述）」。
+- 长度一般 200～800 字，内容多时可更长。只输出摘要本身。"""
 
 private const val COMPACT_SYSTEM = """你是对话压缩器。把用户与「手写数学笔记 AI 助手」的对话记录压缩成一份摘要，让助手只看摘要也能无缝继续。
 要求：

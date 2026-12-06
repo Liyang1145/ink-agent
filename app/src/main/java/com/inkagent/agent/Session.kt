@@ -143,6 +143,8 @@ class Session(val id: String, private val file: File) {
         }
         for (e in events.subList(cut + 1, events.size)) when (e.type) {
             "user/message" -> { repair(); out.add(Message(Role.USER, Block.listFromJson(e.data.getJSONArray("content")))) }
+            // v0.6.30: UI-state change (floating window / canvas access) told to the model as an appended note
+            "context/note" -> { repair(); out.add(Message(Role.USER, listOf(Block.Text(e.data.optString("text"))))) }
             "assistant/message" -> {
                 repair()
                 val content = Block.listFromJson(e.data.getJSONArray("content"))

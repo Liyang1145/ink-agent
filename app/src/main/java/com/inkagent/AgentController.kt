@@ -99,16 +99,48 @@ class AgentController(private val activity: Activity, private val editorRef: () 
 
     private var canvasTools: CanvasTools? = null
 
+    /**
+     * v0.6.30 (prompt cache): the system prompt is the same for every request of the app's lifetime — user prompt
+     * + env from agent_tools.json, nothing that changes with UI state. Codex CLI keeps its instructions and tool list
+     * fixed for the same reason: OpenAI-style prompt caches match the request from the first token, so one changed
+     * character near the top makes the whole conversation re-bill as uncached. UI state (canvas access off,
+     * floating-window mode) used to be appended here and flipped the prefix every time the user opened the floating
+     * ball; it is now told to the model as a 【环境变化】 note appended to the conversation ([contextNote]).
+     */
     private fun systemPrompt(): String {
         val user = settings.systemPrompt
         val env = canvasTools?.envPrompt() ?: "你运行在平板笔记应用 InkAgent 里，可以用工具查看和修改用户当前打开的笔记页面（view_page、list_pages、canvas_plot、canvas_write_latex、canvas_draw_svg、canvas_remove），以及管理模型服务商（manage_provider）。用户消息里的 @N 表示引用第 N 页。"
-        val gate = if (!settings.canvasAccess)
-            "\n\n【画布权限已关闭】用户关闭了你查看和写入笔记页面的权限：你看不到用户的笔记，也不能在页面上写字画图。所有内容直接在对话里用 Markdown/LaTeX 回答；需要看用户的东西时，请用户用框选截屏或相册把图片发给你。"
-            else if (overlayActive) "\n\n【悬浮窗模式】用户此刻在其他应用里通过悬浮窗和你对话，屏幕上看到的是那个应用，不是笔记。笔记页面工具操作的是 InkAgent 里的笔记，用户现在看不到；除非用户明确要求写到笔记里，否则直接在对话里回答，问题内容以用户发来的截图为准。"
-            else ""
-        return (if (user.isBlank()) env else "$user\n\n$env") + gate
+        return if (user.isBlank()) env else "$user\n\n$env"
     }
 
+    /** Current UI state the model must know about: normal | canvas_off | overlay. */
+    private fun envState(): String = if (!settings.canvasAccess) "canvas_off" else if (overlayActive) "overlay" else "normal"
+
+    private fun gateText(state: String): String = when (state) {
+        "canvas_off" -> "【画布权限已关闭】用户关闭了你查看和写入笔记页面的权限：你看不到用户的笔记，也不能在页面上写字画图（页面工具会被拒绝）。所有内容直接在对话里用 Markdown/LaTeX 回答；需要看用户的东西时，请用户用框选截屏或相册把图片发给你。"
+        "overlay" -> "【悬浮窗模式】用户此刻在其他应用里通过悬浮窗和你对话，屏幕上看到的是那个应用，不是笔记。笔记页面工具操作的是 InkAgent 里的笔记，用户现在看不到；除非用户明确要求写到笔记里，否则直接在对话里回答，问题内容以用户发来的截图为准。"
+        else -> ""
+    }
+
+    /** Sub-agents run one short task: they get the state inside their own (short-lived) system prompt. */
+    private fun subAgentSystemPrompt(): String = gateText(envState()).let { g -> if (g.isEmpty()) systemPrompt() else systemPrompt() + "\n\n" + g }
+
+    /**
+     * Called by the agent before a new user message is logged: when the UI state differs from the last state the
+     * model was told about in this session (default: normal), returns a context/note event body. The note is
+     * appended to the history (never edits earlier messages or the system prompt), so the cached prefix survives.
+     */
+    private fun contextNote(s: com.inkagent.agent.Session): JSONObject? {
+        val now = envState()
+        val last = s.events.lastOrNull { it.type == "context/note" }?.data?.optString("state")?.ifEmpty { null } ?: "normal"
+        if (now == last) return null
+        val text = when (now) {
+            "normal" -> if (last == "overlay") "【环境变化】用户回到了 InkAgent 笔记界面，悬浮窗模式结束；页面工具照常可用。"
+                else "【环境变化】用户重新打开了画布权限，你可以照常查看和写入笔记页面。"
+            else -> "【环境变化】" + gateText(now)
+        }
+        return JSONObject().put("state", now).put("text", text)
+    }
     fun isCanvasTool(name: String) = name.startsWith("canvas_") || name == "view_page" || name == "list_pages"
     fun setCanvasAccess(on: Boolean) { settings.canvasAccess = on; panel.setCanvasAccess(on) }
 
@@ -813,13 +845,13 @@ class AgentController(private val activity: Activity, private val editorRef: () 
                 }.start()
             }, 700)
         }
-        subAgents = com.inkagent.agent.SubAgents(java.io.File(activity.filesDir, "subagents"), tools, { settings.callConfig() }, { systemPrompt() },
+        subAgents = com.inkagent.agent.SubAgents(java.io.File(activity.filesDir, "subagents"), tools, { settings.callConfig() }, { subAgentSystemPrompt() },
             { m, u -> settings.cost(m, u) }, { agent }) { s, ev ->
             ui.post { if (s === agent.session) { panel.event(ev, true); if (ev.type == "subagent/end") pushStats() } }
         }
         subAgents.register(tools)
         val session = settings.sessionId?.let { store.open(it) } ?: store.create().also { settings.sessionId = it.id }
-        agent = Agent(session, tools, { settings.callConfig() }, { systemPrompt() }, listener) { m, u -> settings.cost(m, u) }
+        agent = Agent(session, tools, { settings.callConfig() }, { systemPrompt() }, listener, { m, u -> settings.cost(m, u) }, contextNote = ::contextNote)
         panel.setPolicy(settings.transcriptMode, settings.collapseTiming)
         panel.setWindowMode(mode)
         panel.replay(session)
@@ -850,6 +882,10 @@ class AgentController(private val activity: Activity, private val editorRef: () 
         // e2e (v0.6.27): switch back to the built-in ClinePass provider (prefilled on a fresh install)
         if (i.getBooleanExtra("test_use_builtin", false) && settings.providers.any { it.id == "clinepass" && BuiltinKey.isMarker(it.apiKey) }) {
             settings.providerId = "clinepass"; settings.model = BuiltinKey.MODEL; settings.effort = "default"
+        }
+        // e2e (v0.6.30): switch to the built-in BearLab provider (prefilled when the build carries BEARLAB_KEY)
+        if (i.getBooleanExtra("test_use_bearlab", false) && settings.providers.any { it.id == "bearlab" && BuiltinKey.isMarker(it.apiKey) }) {
+            settings.providerId = "bearlab"; settings.model = BuiltinKey.BEARLAB_MODEL; settings.effort = "default"
         }
         i.getStringExtra("test_effort")?.let { settings.effort = it }
         i.getStringExtra("test_mode")?.let { settings.transcriptMode = it; panel.setPolicy(it, settings.collapseTiming); panel.replay(agent.session) }
@@ -911,6 +947,9 @@ class AgentController(private val activity: Activity, private val editorRef: () 
             o.put("providerId", settings.providerId).put("providerName", settings.provider()?.name ?: "").put("model", settings.model)
                 .put("builtinKey", settings.usingBuiltin()).put("builtinAvailable", BuiltinKey.available)
                 .put("builtinSeeded", settings.providers.any { it.id == "clinepass" && BuiltinKey.isMarker(it.apiKey) })
+                .put("bearlabAvailable", BuiltinKey.bearlabAvailable)
+                .put("bearlabSeeded", settings.providers.any { it.id == "bearlab" && BuiltinKey.isMarker(it.apiKey) })
+                .put("providerIds", JSONArray(settings.providers.map { it.id }))
             runCatching {
                 val clip = activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip
                 if (clip != null && clip.itemCount > 0) o.put("clip", JSONObject().put("mime", clip.description.getMimeType(0)).put("uri", clip.getItemAt(0).uri?.toString() ?: ""))

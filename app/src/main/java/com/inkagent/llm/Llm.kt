@@ -150,6 +150,8 @@ data class CallConfig(
     val model: String,
     val reasoningEffort: String?,
     val maxTokens: Int?,
+    /** Stable per-conversation prompt_cache_key (OpenAI-style relays route a conversation to one cache with it). */
+    val cacheKey: String? = null,
 )
 
 class LlmException(msg: String) : Exception(msg)
@@ -471,6 +473,8 @@ object AnthropicMessagesAdapter : Adapter {
 // ---------------------------------------------------------------------------
 
 object OpenAiChatAdapter : Adapter {
+    fun sendsCacheKey(base: String): Boolean = !base.contains("deepseek") && !base.contains("cline.bot")
+
     private fun userParts(blocks: List<Block>): Any {
         val hasImage = blocks.any { it is Block.Image }
         if (!hasImage) return blocks.filterIsInstance<Block.Text>().joinToString("\n") { it.text }
@@ -537,7 +541,14 @@ object OpenAiChatAdapter : Adapter {
         })
         val base = cfg.provider.baseUrl.trim().trimEnd('/')
         val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
-        val conn = Llm.post(url, mapOf("Authorization" to "Bearer ${com.inkagent.BuiltinKey.resolve(cfg.provider.apiKey)}"), body, signal)
+        val headers = linkedMapOf("Authorization" to "Bearer ${com.inkagent.BuiltinKey.resolve(cfg.provider.apiKey)}")
+        // v0.6.30 (Codex CLI: prompt_cache_key = conversation id, plus a session id header for cache affinity).
+        // Not sent to DeepSeek (automatic prefix cache, no such field) or ClinePass (strict gateway, untested).
+        if (cfg.cacheKey != null && sendsCacheKey(base)) {
+            body.put("prompt_cache_key", cfg.cacheKey)
+            headers["session_id"] = cfg.cacheKey
+        }
+        val conn = Llm.post(url, headers, body, signal)
 
         val text = StringBuilder(); val reasoning = StringBuilder()
         class Call(var id: String, var name: String, val args: StringBuilder = StringBuilder())

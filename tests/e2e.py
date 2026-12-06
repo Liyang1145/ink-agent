@@ -394,7 +394,7 @@ def main():
     check('strokes: ink drawn', dark_near(scr, (lx1 + lx2) // 2, ly) and dark_near(scr, ox + s // 2, oy + s // 2))
     if SCEN in ('agent', 'text'):
         run_agent(W, H)
-        if SCEN == 'agent': safe(run_builtin, ex)
+        if SCEN == 'agent': safe(run_bearlab, ex); safe(run_builtin, ex)
         if SCEN == 'text':  # canvas permission switch: off → canvas tools refused, on → work again
             r = exec_tool(ex + ' --ez test_canvas false', 'view_page', {})
             note('canvas off view_page -> ' + r[:160]); check('canvas off: view_page refused', r.startswith('ERROR') and '画布权限' in r, r[:200])
@@ -1270,6 +1270,53 @@ def run_agent(W, H):
     check('agent: AI objects inside the page', imgs and all(i['x'] >= 0 and i['y'] >= 0 and i['x'] + i['w'] <= pw + .5 and i['y'] + i['h'] <= ph + .5 for i in imgs))
     # pull the rendered AI images for review
     adb(f"shell \"run-as {PKG} sh -c 'ls -t files/*/*.png files/*.png 2>/dev/null | head -40'\"")
+
+def run_bearlab(ex):
+    """v0.6.30: built-in BearLab AI key (gpt-6.2-sol) prefilled; 3 real turns through it, prompt-cache usage read
+    from the session log; the 3rd turn runs with canvas access off, which must arrive as a context/note event."""
+    st = state('bearlab_seed')
+    check('bearlab: built-in key present and prefilled', st.get('bearlabAvailable') is True and st.get('bearlabSeeded') is True,
+          f"available={st.get('bearlabAvailable')} seeded={st.get('bearlabSeeded')} providers={st.get('providerIds')}")
+    if not st.get('bearlabSeeded'): return
+    launch(ex + ' --ez test_use_bearlab true'); time.sleep(6)
+    st = state('bearlab_selected')
+    check('bearlab: selected (BearLab, gpt-6.2-sol, built-in key)', st.get('builtinKey') is True and st.get('model') == 'gpt-6.2-sol',
+          f"provider={st.get('providerName')} model={st.get('model')} builtin={st.get('builtinKey')}")
+    asks = ['用一句话回答：1+1 等于几？不要使用任何工具。', '再用一句话回答：2+3 等于几？不要使用任何工具。',
+            '最后用一句话回答：你现在能查看我的笔记页面吗？不要使用任何工具。']
+    k0 = None
+    for i, q in enumerate(asks):
+        if i == 2: launch(ex + ' --ez test_use_bearlab true --ez test_canvas false'); time.sleep(5)
+        n0 = count_events(session_text(), 'turn/end')
+        c = composer()
+        if c: tap(c[0], c[1])
+        time.sleep(1)
+        set_composer(q); time.sleep(1)
+        adb('shell input keyevent 111'); time.sleep(1)
+        if not tap_label('发送消息'): note('!! send button not found')
+        txt = wait_turn_end(n0 + 1, limit=240, every=80, tag=f'bearlab{i + 1}')
+    shot('bearlab_reply')
+    launch(ex + ' --ez test_canvas true'); time.sleep(3)
+    evs = []
+    for l in txt.splitlines():
+        try: evs.append(json.loads(l))
+        except Exception: pass
+    starts = [j for j, e in enumerate(evs) if e.get('type') == 'turn/start']
+    tail = evs[starts[-3]:] if len(starts) >= 3 else evs
+    ends = [e['data'] for e in tail if e.get('type') == 'turn/end']
+    calls = [e['data'] for e in tail if e.get('type') == 'assistant/message']
+    us = [(c.get('usage') or {}) for c in calls]
+    said = [' '.join(b.get('text', '') for b in c.get('content', []) if b.get('type') == 'text') for c in calls]
+    note('bearlab calls: ' + json.dumps([{'model': c.get('model'), 'in': u.get('input'), 'hit': u.get('cacheHit'), 'out': u.get('output')} for c, u in zip(calls, us)]))
+    note('bearlab replies: ' + json.dumps(said, ensure_ascii=False)[:400])
+    check('bearlab: 3 turns answered without error', len(ends) >= 3 and all(e.get('reason') != 'error' for e in ends) and all(x.strip() for x in said[-3:]),
+          json.dumps(ends, ensure_ascii=False)[:300])
+    check('bearlab: later turns read from the prompt cache', any((u.get('cacheHit') or 0) > 0 for u in us[1:]),
+          str([(u.get('input'), u.get('cacheHit')) for u in us]))
+    notes = [e['data'] for e in tail if e.get('type') == 'context/note']
+    check('bearlab: canvas-off told as an appended context/note (system prompt unchanged)', any(n.get('state') == 'canvas_off' for n in notes), json.dumps(notes, ensure_ascii=False)[:200])
+    tot_in = sum(u.get('input') or 0 for u in us); tot_hit = sum(u.get('cacheHit') or 0 for u in us)
+    note(f'bearlab cache: {tot_hit}/{tot_in} = {100 * tot_hit / max(tot_in, 1):.1f}%')
 
 def run_builtin(ex):
     """v0.6.27: a fresh install is prefilled with the built-in ClinePass key; one real call through it."""
