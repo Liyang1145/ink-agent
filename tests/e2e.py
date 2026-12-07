@@ -616,6 +616,7 @@ def main():
     safe(run_editor, W, H)
     safe(run_pickers, W, H, ex)
     safe(run_typography, ex)
+    safe(run_typography2, ex)
     return finish()
 
 # v0.6.29: the user's Cramer's-rule answer (Honor tablet photo): step blocks came out at different sizes, the
@@ -662,6 +663,61 @@ def run_typography(ex):
     check('typo: nothing non-uniformly scaled (no squashed formulas)', bool(sq) and not any(sq), f'squash={sq}')
     rt = [tuple(map(int, m.groups())) for l in lines for m in [re.search(r'right=(\d+)/(\d+)', l)] if m]
     check('typo: no block past the right page margin', bool(rt) and all(a <= b + 1 for a, b in rt), f'right={rt}')
+
+# v0.6.31: the user's proof photo (Honor, |f'|<=|f| => f=0, two methods): section headings and display formulas came out
+# at ~0.45x body in a sans font. Those were SVG pieces (bold <text> heading on a background <rect>; a fraction built from
+# <text> + <line>) that passed the v0.6.29 prose check and were sized by the model's `width`. Same calls here, then the
+# same proof as two canvas_write_text calls spilling onto the next page. Sizes are checked in the CAPTURED PIXELS
+# (InkTypo inkBody/inkHead = ink height of body/heading ideographs, page units), not only in CSS.
+TYPO2_FILL = '\n\n'.join(['草稿：这里是用户手写区域的占位，用来把后面的内容推到页面下方，使它跨页。'] * 9)
+TYPO2_ST = "**证明：** 设 $f$ 在 $[0,1]$ 上连续、在 $(0,1)$ 内可导，且 $f(0)=0$、$|f'(x)|\\le|f(x)|$。证明 $f\\equiv0$。"
+TYPO2_P = ['任取 $a\\in(0,1)$，令 $M_a=\\max_{0\\le t\\le a}|f(t)|$。对任意 $t\\in(0,a]$，在 $[0,t]$ 上对 $f$ 与 $g(u)=u$ 用柯西中值定理，存在 $\\xi\\in(0,t)$，使', "于是 $|f(t)|=t|f'(\\xi)|\\le t|f(\\xi)|\\le aM_a$。对 $t\\in[0,a]$ 取最大值，得 $M_a\\le aM_a$。因 $a<1$，故 $M_a=0$，所以 $f=0$ 于 $[0,a]$。任意取 $a<1$，得 $f=0$ 于 $[0,1)$；再由连续性得 $f(1)=0$。", "任取 $x\\in(0,1)$。在 $[0,x]$ 上对 $f$ 与 $g(t)=t$ 用柯西中值定理，存在 $\\xi_1\\in(0,x)$，使 $f(x)=xf'(\\xi_1)$，故 $|f(x)|\\le x|f(\\xi_1)|$。再在 $[0,\\xi_1]$ 上使用，得 $\\xi_2\\in(0,\\xi_1)$，且 $|f(\\xi_1)|\\le\\xi_1|f(\\xi_2)|$。反复进行，得到", '因 $f$ 在 $[0,1]$ 上连续，存在 $M$ 使 $|f(t)|\\le M$；又 $0<\\xi_k<x<1$，所以 $|f(x)|\\le Mx^n$。令 $n\\to\\infty$，得 $f(x)=0$。任意 $x\\in(0,1)$ 均如此，再由 $f(0)=0$ 和连续性得 $f(1)=0$，故 $f\\equiv0$。']
+TYPO2_D1 = "$$\\frac{f(t)-f(0)}{t-0}=\\frac{f'(\\xi)}{g'(\\xi)}=f'(\\xi).$$"
+TYPO2_D2 = '$$|f(x)|\\le x\\,\\xi_1\\xi_2\\cdots\\xi_{n-1}\\,|f(\\xi_n)|.$$'
+TYPO2_SVG = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40"><rect x="0" y="0" width="400" height="40" fill="#ffffff"/><text x="4" y="28" font-family="Times New Roman" font-size="20" font-weight="bold" fill="#1a4fd0">方法一：柯西中值</text></svg>', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 70"><g fill="#1a4fd0" font-family="Times New Roman" font-size="16" font-style="italic">\n<text x="10" y="25">f(t) − f(0)</text><line x1="8" y1="32" x2="92" y2="32" stroke="#1a4fd0" stroke-width="1"/><text x="34" y="52">t − 0</text>\n<text x="100" y="38" font-style="normal">=</text><text x="118" y="25">f′(ξ)</text><line x1="115" y1="32" x2="155" y2="32" stroke="#1a4fd0" stroke-width="1"/><text x="118" y="52">g′(ξ)</text>\n<text x="162" y="38">= f′(ξ).</text></g></svg>', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40"><rect x="0" y="0" width="400" height="40" fill="#ffffff"/><text x="4" y="28" font-family="Times New Roman" font-size="20" font-weight="bold" fill="#1a4fd0">方法二：反复迭代</text></svg>', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 40"><text x="4" y="26" font-family="Times New Roman" font-size="16" font-style="italic" fill="#1a4fd0">|f(x)| ≤ xξ<tspan font-size="10" dy="4">1</tspan><tspan dy="-4">ξ</tspan><tspan font-size="10" dy="4">2</tspan><tspan dy="-4">⋯ξ</tspan><tspan font-size="10" dy="4">n−1</tspan><tspan dy="-4"> f(ξ</tspan><tspan font-size="10" dy="4">n</tspan><tspan dy="-4">)|.</tspan></text></svg>']
+
+def run_typography2(ex):
+    note('---- typography v0.6.31: one type scale across blocks/pages ----')
+    r0 = exec_tool(ex, 'app_notes', {'action': 'create', 'name': '排版一致性0631'}); note('typo2 create -> ' + r0[:100]); time.sleep(3)
+    res = []
+    steps = [('canvas_write_text', {'text': TYPO2_FILL}), ('canvas_write_text', {'text': TYPO2_ST}),
+             ('canvas_draw_svg', {'svg': TYPO2_SVG[0], 'width': 120}), ('canvas_write_text', {'text': TYPO2_P[0]}),
+             ('canvas_draw_svg', {'svg': TYPO2_SVG[1], 'width': 200}), ('canvas_draw_svg', {'svg': TYPO2_SVG[2], 'width': 120}),
+             ('canvas_draw_svg', {'svg': TYPO2_SVG[3], 'width': 225}),
+             ('canvas_write_text', {'text': TYPO2_ST + '\n\n**方法一：柯西中值**\n\n' + TYPO2_P[0] + '\n\n' + TYPO2_D1 + '\n\n' + TYPO2_P[1]}),
+             ('canvas_write_text', {'text': '**方法二：反复迭代**\n\n' + TYPO2_P[2] + '\n\n' + TYPO2_D2 + '\n\n' + TYPO2_P[3]})]
+    for tool, args in steps:
+        r = exec_tool(ex, tool, args)
+        res.append((tool, r)); note(f'typo2 {tool} -> {r[:160]}')
+    svg = [r for t, r in res if t == 'canvas_draw_svg']
+    check('typo2: SVG headings + hand-built formulas refused → canvas_write_text', len(svg) == 4 and all(r.startswith('ERROR') and 'canvas_write_text' in r for r in svg), ' | '.join(r[:70] for r in svg))
+    ok = [r for t, r in res if t != 'canvas_draw_svg']
+    check('typo2: text calls written', all(r.startswith('OK') for r in ok), ' | '.join(r[:60] for r in ok))
+    check('typo2: long answer continued on the next page by lines (字号不变)', any('续排' in r for r in ok), ' | '.join(r[:90] for r in ok[-2:]))
+    ids = set(re.findall(r'ai[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', ' '.join(ok)))
+    time.sleep(2); shot('typo2_pages')
+    log = adb('shell run-as com.inkagent cat files/applog.txt', timeout=30) or ''
+    lines = [l for l in log.splitlines() if 'InkTypo' in l and ' id=' in l and any(f'id={i} ' in l for i in ids)]
+    note('InkTypo2: ' + ' || '.join(l.split('InkTypo', 1)[1].strip()[:260] for l in lines))
+    def val(l, k):
+        m = re.search(rf' {k}=([\d.]+)(?:-([\d.]+))?', l)
+        return [float(x) for x in m.groups() if x] if m else []
+    pages = sorted({int(m.group(1)) for l in lines for m in [re.search(r' page=(\d+)', l)] if m})
+    check('typo2: blocks on more than one page', len(pages) >= 2, f'pages={pages}')
+    ref = next((v[0] for l in lines for v in [val(l, 'bodyRef')] if v), 0)
+    body = [b for l in lines for b in val(l, 'body')]; head = [b for l in lines for b in val(l, 'head')]
+    check('typo2: CSS body size identical in every block/page (±2%)', bool(body) and ref > 0 and all(abs(b / ref - 1) <= .02 for b in body), f'ref={ref} body={sorted(set(body))}')
+    check('typo2: headings bold 1.1–1.25× body', bool(head) and all(1.08 <= h / ref <= 1.27 for h in head), f'head={sorted(set(head))}')
+    ib = [v[0] for l in lines for v in [val(l, 'inkBody')] if v]; ih = [v[0] for l in lines for v in [val(l, 'inkHead')] if v]
+    med = sorted(ib)[len(ib) // 2] if ib else 0
+    check('typo2: painted body glyphs the same height in every block/page (±5% of median, pixels)', len(ib) >= 3 and all(abs(x / med - 1) <= .05 for x in ib), f'inkBody={ib}')
+    check('typo2: painted headings 1.05–1.3× painted body (pixels)', bool(ih) and med > 0 and all(1.05 <= x / med <= 1.30 for x in ih), f'inkHead={ih} med={med}')
+    disp = [d for l in lines for d in val(l, 'disp')]
+    check('typo2: display math at body math size (0.95–1.05)', bool(disp) and all(.95 <= d <= 1.05 for d in disp), f'disp={sorted(set(disp))}')
+    px = [tuple(float(x) for x in m.groups()) for l in lines for m in [re.search(r' px=([\d.]+)/([\d.]+)', l)] if m]
+    check('typo2: scale ruler found and css→pixel factor measured', bool(px) and all(a > 0 for a, b in px), f'px(measured/assumed)={sorted(set(px))}')
+    rt = [tuple(map(int, m.groups())) for l in lines for m in [re.search(r'right=(\d+)/(\d+)', l)] if m]
+    check('typo2: no block past the right page margin', bool(rt) and all(a <= b + 1 for a, b in rt), f'right={rt}')
 
 def color_near(scr, x, y, rgb, r=10, tol=60):
     """Some pixel within r (vertically and horizontally) of (x, y) within tol of rgb on every channel."""

@@ -295,10 +295,11 @@ class CanvasTools(
             val minText = page.width * 0.016
             val bodyFont = BODY_CSS_PX * maxW / (NOTE_CSS_W + NOTE_CSS_SLACK)
             val lo = r.diag.optDouble("minFontFrac", 0.0); val hi = r.diag.optDouble("maxFontFrac", 0.0)
-            if (asked == null && kind == "svg" && hi > 0) {
-                // a drawing's labels sit near the note's text size: largest ≤ 1.15× body, smallest ≥ 0.6× body
-                if (w * hi > bodyFont * 1.15) w = maxOf(page.width * 0.2, bodyFont * 1.15 / hi)
-                if (w * lo < bodyFont * 0.6) w = minOf(maxW, bodyFont * 0.6 / lo)
+            if (kind == "svg" && hi > 0) {
+                // a drawing's labels are set in the note's type scale whatever width/scale was asked: largest ≤ 1.0×
+                // body, smallest ≥ 0.75× body (a `width` that would make them tiny or huge is overridden)
+                if (w * hi > bodyFont * 1.0) w = maxOf(page.width * 0.12, bodyFont * 1.0 / hi)
+                if (w * lo < bodyFont * 0.75) w = minOf(maxW, bodyFont * 0.75 / lo)
             } else if (asked == null && r.minTextFrac > 0 && w * r.minTextFrac < minText) w = minOf(maxW, minText / r.minTextFrac)
             val maxH = page.height * (1 - TOP_FRAC - MARGIN_FRAC)
             if (w * aspect > maxH) w = maxH / aspect
@@ -322,9 +323,21 @@ class CanvasTools(
                     spot = findSpot(pg.width, pg.height, pg.items.map { it.bounds() }, w, w * aspect, null, null)
                 }
             }
-            while (spot == null && shrink > 0.39) {
+            // never shrink text to squeeze it in: a figure may give up 20% (its labels stay ≥ 0.6× body), then it
+            // goes to the next page at full size like text does
+            val floor = if (kind == "note") 0.39 else 0.79
+            while (spot == null && shrink > floor) {
                 spot = findSpot(page.width, page.height, obstacles, w * shrink, w * shrink * aspect, prefX, prefY)
                 if (spot == null) shrink -= 0.1
+            }
+            if (spot == null && kind != "note" && old == null) {
+                shrink = 1.0
+                while (spot == null && target < idx + 20) {
+                    target += 1
+                    if (target >= e.pageCount) e.addPageAtEnd()
+                    val pg = e.pageAt(target) ?: break
+                    spot = findSpot(pg.width, pg.height, pg.items.map { it.bounds() }, w, w * aspect, null, null)
+                }
             }
             val note = StringBuilder()
             val rect = spot ?: run {
@@ -356,6 +369,28 @@ class CanvasTools(
         return sb.toString()
     }
 
+    /** Ink height (bitmap px) of the sample body / heading CJK glyph raster.html reported in diag.probe. */
+    private fun inkHeights(r: Rasterizer.Result): Map<String, Double> {
+        val pr = r.diag.optJSONObject("probe") ?: return emptyMap()
+        val out = LinkedHashMap<String, Double>()
+        for (key in listOf("body", "head")) {
+            val a = pr.optJSONArray(key) ?: continue
+            val f = r.pxPerViewCss.takeIf { it > 0 } ?: continue
+            val x0 = (a.getDouble(0) * f - r.cropLeft).toInt().coerceIn(0, r.bitmap.width - 1)
+            val x1 = ((a.getDouble(0) + a.getDouble(2)) * f - r.cropLeft).toInt().coerceIn(x0 + 1, r.bitmap.width)
+            val y0 = (a.getDouble(1) * f - r.cropTop).toInt().coerceIn(0, r.bitmap.height - 1)
+            val y1 = ((a.getDouble(1) + a.getDouble(3)) * f - r.cropTop).toInt().coerceIn(y0 + 1, r.bitmap.height)
+            var top = -1; var bot = -1
+            val row = IntArray(x1 - x0)
+            for (y in y0 until y1) {
+                r.bitmap.getPixels(row, 0, row.size, x0, y, row.size, 1)
+                if (row.any { p -> (p ushr 24) > 60 && (((p shr 16) and 0xff) < 200 || (p and 0xff) < 200 || ((p shr 8) and 0xff) < 200) }) { if (top < 0) top = y; bot = y }
+            }
+            if (top >= 0) out[key] = (bot - top + 1).toDouble()
+        }
+        return out
+    }
+
     /**
      * One line per placed object (AppLog tag InkTypo) with its text sizes in PAGE units, read by the e2e typography
      * check: body = prose font sizes, math = inline KaTeX, disp = display formulas' scale vs body math (1 = same),
@@ -368,9 +403,13 @@ class CanvasTools(
         val t = r.diag.optJSONObject("typo")
         if (t != null && cssPainted > 0) {
             val k = rect.w / cssPainted
-            sb.append(" body=").append(rng(t.optJSONArray("body"), k)).append(" math=").append(rng(t.optJSONArray("math"), k))
+            sb.append(" body=").append(rng(t.optJSONArray("body"), k)).append(" head=").append(rng(t.optJSONArray("head"), k)).append(" math=").append(rng(t.optJSONArray("math"), k))
                 .append(" disp=").append(rng(t.optJSONArray("disp"), 1.0)).append(" squash=").append(t.optInt("squash", 0)).append(" bodyRef=").append("%.1f".format(BODY_CSS_PX * pageW * (1 - 2 * MARGIN_FRAC) / (NOTE_CSS_W + NOTE_CSS_SLACK)))
+            // what was really painted: ink height of one body / heading CJK glyph in the captured pixels, page units
+            val kp = rect.w / r.bitmap.width.coerceAtLeast(1)
+            inkHeights(r).forEach { (key, px) -> sb.append(" ink").append(key.replaceFirstChar { it.uppercase() }).append("=%.1f".format(px * kp)) }
         }
+        if (r.rulerPxPerCss > 0 || r.assumedPxPerCss > 0) sb.append(" px=%.3f/%.3f".format(r.rulerPxPerCss, r.assumedPxPerCss))
         if (r.diag.has("maxFontFrac")) sb.append(" svgFont=%.1f-%.1f".format(r.diag.optDouble("minFontFrac") * rect.w, r.diag.optDouble("maxFontFrac") * rect.w))
         val want = if (r.cssWidth > 0) r.cssHeight.toDouble() / r.cssWidth else 0.0
         sb.append(" aspect=%.3f".format(r.bitmap.height.toDouble() / r.bitmap.width.coerceAtLeast(1))).append(if (want > 0) "/%.3f".format(want) else "")
@@ -391,27 +430,90 @@ class CanvasTools(
         val perCss = maxW / (NOTE_CSS_W + NOTE_CSS_SLACK)
         val cssW = (colW / perCss - NOTE_CSS_SLACK).toInt()
         val r = raster.render("note", md, cssW)
-        val cssPaintedR = if (r.pxPerCss > 0) r.bitmap.width / r.pxPerCss else r.cssWidth.toDouble()
-        if (cssPaintedR > cssW + NOTE_CSS_SLACK + 2) com.inkagent.AppLog.i("InkTypo", "note overflow css=${cssPaintedR.toInt()} col=$cssW (block maps at its own scale → smaller)")
-        // too tall for what's left of this page: flow it paragraph by paragraph (no half-empty pages)
-        if (!args.has("replace") && !args.has("x") && !args.has("y") && colW >= maxW - 1) {
-            val aspect0 = r.bitmap.height.toDouble() / r.bitmap.width.coerceAtLeast(1)
-            val cssP0 = if (r.pxPerCss > 0) r.bitmap.width / r.pxPerCss else r.cssWidth.toDouble()
-            val h0 = minOf(maxW, cssP0 * perCss) * aspect0
+        // ONE constant per page: page units per css px = maxW / (column + slack), applied to the measured css→pixel
+        // factor of this capture. Never fit-to-box: a block's scale doesn't depend on its width, height or content.
+        val pxCss = if (r.pxPerCss > 0) r.pxPerCss else 1.0
+        val k = perCss / pxCss // page units per bitmap px
+        val w = r.bitmap.width * k
+        if (w > maxW + 1) com.inkagent.AppLog.i("InkTypo", "note overflow css=${(r.bitmap.width / pxCss).toInt()} col=$cssW (kept at the page scale)")
+        val a = JSONObject(args.toString()); a.remove("width"); a.remove("scale")
+        // taller than what's left of this page: cut the one rendering between lines/blocks and continue on the next page(s)
+        if (!args.has("replace") && !args.has("x") && !args.has("y")) {
             val room = onMain {
                 val pg = resolve(write)
-                val low = pg.items.maxOfOrNull { it.bounds().bottom }
-                pg.height - pg.width * MARGIN_FRAC - (if (low == null) pg.height * TOP_FRAC else low + pg.width * GAP_FRAC * 2)
+                pg.height - pg.width * MARGIN_FRAC - nextTop(pg)
             }
-            val chunks = splitMd(md)
-            if (h0 > room && chunks.size > 1) {
-                val rep = layoutBlocks(chunks.map { Block2(it, pageW * 0.012) }, false, write, "note")
-                return rep.replace("（每题下方留了作答空白）", "（按段落续排，字号不变）")
+            if (r.bitmap.height * k > room + 0.5) return flowNote(write, r, k, source)
+        }
+        return place(write, "note", source, a, r, minOf(w, maxW))
+    }
+
+    /** Top of free space below everything on [page] (same clearance findSpot keeps below the lowest item). */
+    private fun nextTop(page: Page): Double {
+        val low = page.items.maxOfOrNull { it.bounds().bottom }
+        return if (low == null) page.height * TOP_FRAC else low + page.width * GAP_FRAC * 1.5
+    }
+
+    /** Rows [y0, y1) of [b] without the fully blank rows at both ends. */
+    private fun trimRows(b: Bitmap, y0: Int, y1: Int): Pair<Int, Int> {
+        val row = IntArray(b.width)
+        fun blank(y: Int): Boolean { b.getPixels(row, 0, b.width, 0, y, b.width, 1)
+            return row.none { p -> (p ushr 24) >= 10 && !(((p shr 16) and 0xff) > 245 && ((p shr 8) and 0xff) > 245 && (p and 0xff) > 245) } }
+        var a = y0; var z = y1
+        while (a < z - 1 && blank(a)) a++
+        while (z - 1 > a && blank(z - 1)) z--
+        return (maxOf(y0, a - 4)) to minOf(y1, z + 4)
+    }
+
+    /**
+     * Flow one rendered text block over pages at its fixed scale [k] (page units per bitmap px): each page takes the
+     * longest run of whole lines/blocks that fits below its content (cut rows from raster.html), the rest continues
+     * at the top of the next page (a new page at the end if needed). Every piece has the same text size.
+     */
+    private fun flowNote(write: WriteTarget, r: Rasterizer.Result, k: Double, source: String): String {
+        val e = write.editor
+        val bmp = r.bitmap
+        val cuts = r.cutRows().sorted()
+        val ids = ArrayList<String>()
+        var idx = write.index
+        val first = idx
+        var y0 = 0
+        var guard = 0
+        while (y0 < bmp.height - 2 && guard++ < 40) {
+            val placed = onMainWrite {
+                resolve(write)
+                val page = e.pageAt(idx) ?: error("第 ${idx + 1} 页不存在")
+                val top = nextTop(page)
+                val availRows = ((page.height - page.width * MARGIN_FRAC - top) / k).toInt()
+                val empty = page.items.isEmpty() || top <= page.height * TOP_FRAC + 1
+                val rest = bmp.height - y0
+                var end: Int? = if (rest <= availRows) bmp.height else cuts.filter { it > y0 + 8 && it - y0 <= availRows }.maxOrNull()
+                // a single line taller than a whole empty page can't happen at this scale; cut it anyway, never shrink
+                if (end == null && empty) end = (y0 + availRows).coerceAtMost(bmp.height)
+                if (end == null || end <= y0) return@onMainWrite false
+                val (s0, s1) = trimRows(bmp, y0, end)
+                val slice = Bitmap.createBitmap(bmp, 0, s0, bmp.width, (s1 - s0).coerceAtLeast(1))
+                val bytes = ByteArrayOutputStream().use { slice.compress(Bitmap.CompressFormat.PNG, 100, it); it.toByteArray() }
+                val rect = Rect(page.width * MARGIN_FRAC, top, slice.width * k, slice.height * k)
+                val id = newId()
+                val src = if (ids.isEmpty()) source else "（续）" + source
+                e.agentInsertImage(idx, bytes, rect) { item -> registry.add(id, bytes, "note", src, item) }
+                logTypo(id, "note", idx, rect, page.width, r)
+                ids.add(id)
+                y0 = end
+                true
+            }
+            if (y0 < bmp.height - 2 || !placed) onMainWrite {
+                resolve(write)
+                if (idx >= e.pageCount - 1) e.addPageAtEnd()
+                idx += 1
             }
         }
-        val cssPainted = if (r.pxPerCss > 0) r.bitmap.width / r.pxPerCss else r.cssWidth.toDouble()
-        val a = JSONObject(args.toString()); a.remove("width"); a.remove("scale")
-        return place(write, "note", source, a, r, minOf(maxW, cssPainted * perCss))
+        if (ids.isNotEmpty()) runCatching { onMainWrite { resolve(write); if (e.pageAt(first) != null) showWriteResult(write, first) } }
+        val pages = if (idx == first) "第 ${first + 1} 页" else "第 ${first + 1}–${idx + 1} 页"
+        return "已写到$pages（当前页放不下，按行续排到下一页，字号不变）：各块 id：${ids.joinToString("、")}" +
+            "（要改某一段就 replace 那一块；整段删掉用 canvas_remove ids）。" +
+            (if (r.warnings.isEmpty()) "\n渲染正常：尺寸、位置和防截断都已自动处理，不需要再用 view_page 检查。" else r.warnings.joinToString("") { "\n⚠ $it" })
     }
 
     /** Split markdown at blank lines outside $$…$$; a short heading stays with what follows it. */

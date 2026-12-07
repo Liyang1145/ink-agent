@@ -24,8 +24,16 @@ html{-webkit-text-size-adjust:none;text-size-adjust:none;}
 #box.md p{margin:0 0 .5em;} #box.md ol,#box.md ul{margin:.15em 0 .5em;padding-left:1.5em;} #box.md h1,#box.md h2,#box.md h3{margin:.15em 0 .4em;font-size:1.14em;font-weight:600;letter-spacing:.02em;} #box.md .katex-display{margin:.5em 0 .6em;} #box.md .ttl{text-align:center;font-size:1.35em;font-weight:600;margin-bottom:.3em;} #box.md .sub{text-align:center;color:#555;font-size:.85em;margin-bottom:.6em;}
 #box:not(.md) .katex-display{margin:0 !important;}
 /* notes: one text size per page — headings are bold body text, display formulas sit at body size with one fixed indent */
-#box.note h1,#box.note h2,#box.note h3,#box.note h4{font-size:1em;font-weight:600;letter-spacing:0;margin:.2em 0 .35em;}
-#box.note .katex-display{padding-left:2em;}
+/* notes: ONE type scale for everything the AI writes (a markdown theme, like a terminal/book renderer): body 26px,
+   headings bold 1.1–1.25× body, display math at the body math size with one fixed indent, fixed vertical rhythm.
+   Nothing is ever scaled to fit a box: the host maps css px to page units with one constant per page. */
+#box{position:relative;}
+#ruler{position:absolute;left:0;top:0;width:200px;height:3px;background:#ff00ff;pointer-events:none;}
+#box.note p{margin:0 0 .6em;}
+#box.note h1,#box.note h2,#box.note h3,#box.note h4,#box.note .hd{font-weight:600;letter-spacing:0;margin:.65em 0 .3em;line-height:1.45;}
+#box.note h1{font-size:1.25em;} #box.note h2{font-size:1.18em;} #box.note h3,#box.note h4,#box.note .hd{font-size:1.12em;}
+#box.note>:first-child,#box.note>#ruler+*{margin-top:0 !important;} #box.note>:last-child{margin-bottom:0 !important;}
+#box.note .katex-display{padding-left:2em;margin:.35em 0 .6em;}
 /* tall inline math (\dfrac, \displaystyle) must not touch the line above/below */
 #box.md .katex-html>.base:has(.mfrac),#box.md .katex-html>.base:has(.op-limits),#box.md .katex-html>.base:has(.op-symbol.large-op){margin:.32em 0;}
 .err{color:#c62828;font-family:monospace;font-size:28px;white-space:pre-wrap;}
@@ -34,7 +42,7 @@ html{-webkit-text-size-adjust:none;text-size-adjust:none;}
 <script src="lib/markdown-it.min.js"></script>
 <script src="mdmath.js"></script></head>
 <body><div id="box"></div>
-<script>if(document.fonts&&document.fonts.load){document.fonts.load('26px InkSerif','中');document.fonts.load('600 26px InkSerif','中');}</script>
+<script>if(document.fonts&&document.fonts.load){document.fonts.load('26px InkSerif','中');document.fonts.load('600 26px InkSerif','中');document.fonts.load('26px KaTeX_Main','x');document.fonts.load('italic 26px KaTeX_Math','x');}</script>
 <script>
 /* InkAgent off-screen renderer: latex | svg | plot.
    Raster.done(id, cssW, cssH, fit, diagJson) once the box is laid out. diag = {notes:[], warnings:[]} */
@@ -156,7 +164,7 @@ function buildPlot(spec, box){
   else { H=Math.max(240,Math.min(560,W*0.72)); sx=W/(x1-x0); sy=H/(y1-y0); }
   var X=function(x){return (x-x0)*sx;}, Y=function(y){return (y1-y)*sy;};
   var fs=+spec.font_size||16;
-  var svg=el('svg',{xmlns:SVGNS,width:W,height:H,viewBox:'0 0 '+W+' '+H,'font-family':"'Times New Roman',Georgia,serif",'font-size':fs});
+  var svg=el('svg',{xmlns:SVGNS,width:W,height:H,viewBox:'0 0 '+W+' '+H,'font-family':"KaTeX_Main,'Times New Roman',Georgia,serif",'font-size':fs});
   box.appendChild(svg);
   el('defs',{},svg).innerHTML='<marker id="ax" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker>'+
     '<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>';
@@ -301,13 +309,36 @@ function buildPlot(spec, box){
 function checkSvgText(svg){
   svg.removeAttribute('preserveAspectRatio');
   svg.querySelectorAll('[textLength],[lengthAdjust]').forEach(function(e){ e.removeAttribute('textLength'); e.removeAttribute('lengthAdjust'); });
-  var shapes=svg.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,image').length, longest='', ops=0;
-  svg.querySelectorAll('text').forEach(function(t){ var s=(t.textContent||'').trim();
+  // what counts as a drawing: real shapes. A full-size background <rect> and short horizontal <line>s (fraction bars,
+  // underlines) don't — a "figure" made only of those around text is a typeset heading or formula.
+  var vbA=(svg.getAttribute('viewBox')||'').trim().split(/[\s,]+/).map(Number), vbw=vbA.length===4?vbA[2]:parseFloat(svg.getAttribute('width'))||0, vbh=vbA.length===4?vbA[3]:parseFloat(svg.getAttribute('height'))||0;
+  var shapes=0;
+  svg.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,image,line').forEach(function(e){
+    var n=e.nodeName.toLowerCase();
+    if(n==='rect'){ var w=parseFloat(e.getAttribute('width'))||0, h=parseFloat(e.getAttribute('height'))||0, wa=e.getAttribute('width')||'';
+      if(/%/.test(wa)||(vbw>0&&w>=vbw*0.7&&h>=vbh*0.5)) return; }
+    if(n==='line'){ var y1=parseFloat(e.getAttribute('y1'))||0, y2=parseFloat(e.getAttribute('y2'))||0, x1=parseFloat(e.getAttribute('x1'))||0, x2=parseFloat(e.getAttribute('x2'))||0;
+      if(Math.abs(y1-y2)<0.5&&(vbw<=0||Math.abs(x2-x1)<vbw*0.6)) return; }
+    shapes++; });
+  var texts=[].slice.call(svg.querySelectorAll('text')).map(function(t){ return (t.textContent||'').replace(/\s+/g,' ').trim(); }).filter(function(s){return s;});
+  var longest='', ops=0, head='', mathChars=0, mathTexts=0;
+  texts.forEach(function(s){
     if((s.match(/[\u4e00-\u9fff]/g)||[]).length>(longest.match(/[\u4e00-\u9fff]/g)||[]).length) longest=s;
-    if(/^[∑∏∫∮√⋃⋂]+$/.test(s)) ops++; });
-  var cjk=(longest.match(/[\u4e00-\u9fff]/g)||[]).length;
-  if(cjk>=12||ops>0||(shapes===0&&cjk>=6))
-    throw new Error('这张 SVG 主要是文字或公式（'+(ops?'用文字拼的求和/积分号':'「'+longest.slice(0,14)+'…」')+'），画出来的字号和页面上其他文字对不上、还会被压扁。成段的中文和公式请用 canvas_write_text 写（$…$ 行内、$$…$$ 单独成行），它与正文同字号、自动换行；SVG 只画图形，图里的标签保持简短（几个字）。');
+    if(/^[∑∏∫∮√⋃⋂]+$/.test(s)) ops++;
+    if(/^\s*((方法|证法|解法|思路)[一二三四五六七八九十\d]|第[一二三四五六七八九十\d]+(步|问|部分)|(证明|解答?|分析|结论|题目|命题|小结|总结)\s*[：:])/.test(s)||/^(Step|Method|Proof|Solution)\b/i.test(s)) head=head||s;
+    if(/[=≤≥<>≠≈±∑∏∫√∈∞→⋯…′]|\(|\)/.test(s)){ mathTexts++; mathChars+=s.replace(/\s/g,'').length; } });
+  var cjk=(longest.match(/[\u4e00-\u9fff]/g)||[]).length, why='';
+  if(head) why='小标题「'+head.slice(0,14)+'」';
+  else if(ops>0) why='用文字拼的求和/积分号';
+  else if(cjk>=6) why='「'+longest.slice(0,14)+'…」';
+  else if(texts.length&&shapes===0) why=mathTexts?'用文字和横线拼的公式「'+texts.join(' ').slice(0,16)+'」':'只有文字「'+texts.join(' ').slice(0,14)+'」';
+  else if(mathChars>=18&&shapes<=1) why='用文字拼的公式「'+texts.join(' ').slice(0,16)+'」';
+  if(why)
+    throw new Error('这张 SVG 主要是文字或公式（'+why+'），画出来的字号、字体和页面上其他文字对不上。小标题、成段的中文和公式请用 canvas_write_text 写（小标题单独一行 **加粗**，公式 $…$ 行内、$$…$$ 单独成行），它与正文同一套字号、自动换行；SVG 只画图形，图里的标签保持简短（几个字）。');
+  // labels in the note's own typefaces (KaTeX for Latin/maths, the bundled serif for Chinese), not the system sans
+  // a missing family such as "Times New Roman"/"Cambria Math" falls back to on Android
+  svg.querySelectorAll('text,tspan').forEach(function(t){ t.removeAttribute('font-family'); if(t.style) t.style.fontFamily=''; });
+  svg.style.fontFamily='"KaTeX_Main","InkSerif","Noto Serif CJK SC","Noto Serif SC",serif';
 }
 function fitSvg(svg, widthPx, quiet){
   if(!svg.getAttribute('xmlns')) svg.setAttribute('xmlns',SVGNS);
@@ -383,13 +414,66 @@ function fitWideDisplays(box, dg){
   });
   if(n) dg.notes.push(n+' 个独立公式比栏宽，已单独缩小到 '+Math.round(minZ*100)+'%（正文字号不变）。若想公式也保持原大，下次把长式子用 aligned 或在等号处拆成几行。');
 }
+// A line that is only bold text ("**方法一：柯西中值定理**", alone or followed by a line break) is a heading: set it as one
+// (.hd, bold 1.12× body) so every section title looks the same whether the model wrote **…** or ### ….
+function headify(box){
+  box.querySelectorAll(':scope>p').forEach(function(p){
+    var kids=[].filter.call(p.childNodes,function(n){ return !(n.nodeType===3&&!n.nodeValue.trim()); });
+    if(!kids.length||kids[0].nodeName!=='STRONG') return;
+    var t=(kids[0].textContent||'').trim(); if(!t||t.length>40) return;
+    if(kids.length===1){ var d=document.createElement('div'); d.className='hd'; d.innerHTML=kids[0].innerHTML; p.replaceWith(d); return; }
+    if(kids[1].nodeName==='BR'){ var h=document.createElement('div'); h.className='hd'; h.innerHTML=kids[0].innerHTML;
+      kids[0].remove(); kids[1].remove(); while(p.firstChild&&p.firstChild.nodeType===3&&!p.firstChild.nodeValue.trim()) p.firstChild.remove();
+      p.parentNode.insertBefore(h,p); if(!p.textContent.trim()&&!p.querySelector('.katex')) p.remove(); }
+  });
+}
+// An inline formula that can't break and runs past the column (a long \max_{…} chain): set that one formula smaller
+// (≥ 80%, then a uniform transform) instead of letting the block grow wider — a wider block would be mapped smaller.
+function fitWideInline(box, dg){
+  var br=box.getBoundingClientRect(), cs=getComputedStyle(box), right=br.right-parseFloat(cs.paddingRight)+1, n=0;
+  box.querySelectorAll('.katex').forEach(function(k){ if(k.closest('.katex-display')) return;
+    var r=k.getBoundingClientRect(); if(r.right<=right) return;
+    var avail=right-br.left-parseFloat(cs.paddingLeft)-4, w=r.width; if(w<=0) return;
+    var z=Math.max(0.8,Math.min(1,avail/w)); k.style.fontSize=(1.07*z).toFixed(3)+'em'; n++;
+    var r2=k.getBoundingClientRect(); if(r2.right>right&&r2.width>avail){ var s=Math.max(0.5,avail/r2.width); k.style.display='inline-block'; k.style.transformOrigin='0 50%'; k.style.transform='scale('+s.toFixed(4)+')'; k.style.width=(r2.width*s).toFixed(1)+'px'; }
+  });
+  if(n) dg.notes.push(n+' 个行内公式比栏宽，已单独缩小（正文字号不变）。');
+}
+// Where a tall text block may be cut across pages without slicing through a line: gaps between block elements and
+// between the lines of a paragraph/list, in viewport css px (after the capture transform), plus the box top/bottom.
+function cutLines(box){
+  var ys=[], top=box.getBoundingClientRect().top;
+  function lineGaps(el){
+    var rg=document.createRange(); rg.selectNodeContents(el); var rs=[].slice.call(rg.getClientRects()).filter(function(q){return q.height>2&&q.width>1;});
+    var lines=[]; rs.sort(function(a,b){return a.top-b.top;}).forEach(function(q){ var L=lines[lines.length-1];
+      if(L&&q.top<L.b-2) { L.t=Math.min(L.t,q.top); L.b=Math.max(L.b,q.bottom); } else lines.push({t:q.top,b:q.bottom}); });
+    for(var i=1;i<lines.length;i++) if(lines[i].t>=lines[i-1].b-0.5) ys.push((lines[i-1].b+lines[i].t)/2);
+  }
+  var kids=[].slice.call(box.children).filter(function(e){return e.id!=='ruler';});
+  kids.forEach(function(e,i){ var r=e.getBoundingClientRect();
+    if(i>0){ var pr=kids[i-1].getBoundingClientRect(); ys.push((pr.bottom+r.top)/2); }
+    if(/^(P|UL|OL|BLOCKQUOTE)$/.test(e.nodeName)) lineGaps(e); });
+  return ys.map(function(y){return +(y).toFixed(1);}).sort(function(a,b){return a-b;});
+}
+// Sample glyph boxes (viewport css px) the host measures in the captured pixels: one body CJK character and one
+// heading CJK character — a check on what was really painted, independent of CSS.
+function glyphProbe(box){
+  var out={}; var tw=document.createTreeWalker(box,NodeFilter.SHOW_TEXT,null,false), t, rg=document.createRange();
+  while((t=tw.nextNode())){ var p=t.parentElement; if(!p||p.closest('.katex')) continue;
+    var key=p.closest('h1,h2,h3,h4,.hd')?'head':'body'; if(out[key]) continue;
+    // a run of up to 8 ideographs on one line: the tallest glyph's ink is ~ the em box, stable from block to block
+    var m=/[\u4e00-\u9fff]{1,8}/.exec(t.nodeValue); if(!m) continue;
+    rg.setStart(t,m.index); rg.setEnd(t,m.index+m[0].length); var qs=rg.getClientRects(); var q=qs.length?qs[0]:null; if(!q||q.width<1) continue;
+    out[key]=[+q.left.toFixed(1),+q.top.toFixed(1),+q.width.toFixed(1),+q.height.toFixed(1),parseFloat(getComputedStyle(p).fontSize)]; }
+  return out;
+}
 // Typography of a laid-out note in css px (before the capture fit): prose font sizes, KaTeX font sizes and each
 // display formula's scale relative to the body. The host turns these into page units for its InkTypo check.
 function noteTypo(box){
-  var bodyFs=parseFloat(getComputedStyle(box).fontSize), body=[], math=[], disp=[];
+  var bodyFs=parseFloat(getComputedStyle(box).fontSize), body=[], head=[], math=[], disp=[];
   var tw=document.createTreeWalker(box,NodeFilter.SHOW_TEXT,null,false), t;
   while((t=tw.nextNode())){ var p=t.parentElement; if(!p||!t.nodeValue.trim()||p.closest('.katex')) continue;
-    if(/[\u4e00-\u9fff]/.test(t.nodeValue)) body.push(parseFloat(getComputedStyle(p).fontSize)); }
+    if(/[\u4e00-\u9fff]/.test(t.nodeValue)){ var fz=parseFloat(getComputedStyle(p).fontSize); if(p.closest('h1,h2,h3,h4,.hd')) head.push(fz); else body.push(fz); } }
   box.querySelectorAll('.katex').forEach(function(k){ var fs=parseFloat(getComputedStyle(k).fontSize);
     var dd=k.closest('.katex-display'); var s=dd&&dd.getAttribute('data-s')?parseFloat(dd.getAttribute('data-s')):1;
     if(dd) disp.push(fs*s/(bodyFs*1.07)); else math.push(fs); });
@@ -398,7 +482,7 @@ function noteTypo(box){
   var sq=0; box.querySelectorAll('*').forEach(function(e){ var c=getComputedStyle(e);
     if(c.zoom&&c.zoom!=='1'&&c.zoom!=='normal') sq++;
     if(c.transform&&c.transform!=='none'){ var m=new DOMMatrix(c.transform); if(Math.abs(Math.hypot(m.a,m.b)-Math.hypot(m.c,m.d))>0.01) sq++; } });
-  return {base:bodyFs, body:rng(body), math:rng(math), disp:rng(disp), n:disp.length, squash:sq};
+  return {base:bodyFs, body:rng(body), head:rng(head), math:rng(math), disp:rng(disp), n:disp.length, squash:sq};
 }
 var activeRenderId = null;
 function render(id, kind, src, widthPx, vw, vh){
@@ -416,6 +500,10 @@ function render(id, kind, src, widthPx, vw, vh){
       box.className=kind==='note'?'md note':'md'; box.style.width=(widthPx||1000)+'px';
       box.innerHTML=renderWithMath(src);
       smartQuotes(box);
+      if(kind==='note') headify(box);
+      // scale ruler: 200 css px painted with the block; the host measures it in the capture to get the true
+      // css→pixel factor of THIS render (some WebViews don't paint at density×fit) and erases it
+      var ru=document.createElement('i'); ru.id='ruler'; box.insertBefore(ru, box.firstChild);
     } else if(kind==='calib'){
       box.innerHTML='<div style="width:300px;height:300px;background:#000"></div>';
     } else if(kind==='latex'){
@@ -446,7 +534,7 @@ function render(id, kind, src, widthPx, vw, vh){
   }
   var finish=function(){
     if(!current()) return;
-    if((kind==='md'||kind==='note')&&!renderDiag.error){ fitWideDisplays(box, renderDiag); renderDiag.typo=noteTypo(box); }
+    if((kind==='md'||kind==='note')&&!renderDiag.error){ fitWideDisplays(box, renderDiag); if(kind==='note') fitWideInline(box, renderDiag); renderDiag.typo=noteTypo(box); }
     requestAnimationFrame(function(){
       if(!current()) return;
       var r=box.getBoundingClientRect();
@@ -482,6 +570,8 @@ function render(id, kind, src, widthPx, vw, vh){
         if(!current()) return;
         requestAnimationFrame(function(){
           if(!current()) return;
+          if(kind==='md'||kind==='note'){ try{ renderDiag.cuts=cutLines(box); renderDiag.probe=glyphProbe(box); renderDiag.ruler=!!document.getElementById('ruler'); }catch(e){} }
+          renderDiag.env={dpr:window.devicePixelRatio, iw:window.innerWidth, vw:VW, fit:+fit.toFixed(4)};
           Raster.done(id, w, h, fit, JSON.stringify(renderDiag));
         });
       });
