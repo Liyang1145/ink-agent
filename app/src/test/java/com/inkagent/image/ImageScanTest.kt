@@ -6,9 +6,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.awt.image.BufferedImage
 import java.io.File
-import javax.imageio.ImageIO
+import java.io.InputStream
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -24,51 +23,61 @@ class ImageScanTest {
 
     private class Img(val px: IntArray, val w: Int, val h: Int)
 
-    private fun load(name: String): Img {
-        val b = ImageIO.read(javaClass.getResourceAsStream("/scan/$name") ?: error("missing $name"))
-        val px = b.getRGB(0, 0, b.width, b.height, null, 0, b.width)
-        return Img(px, b.width, b.height)
+    /** javax.imageio / java.awt through reflection: the unit-test compile classpath is android.jar (no AWT), the JVM running it has them. */
+    private object Awt {
+        init { System.setProperty("java.awt.headless", "true") }
+        private val io = Class.forName("javax.imageio.ImageIO")
+        private val bi = Class.forName("java.awt.image.BufferedImage")
+        private val I = Int::class.javaPrimitiveType!!
+        fun read(ins: InputStream): Img {
+            val b = io.getMethod("read", InputStream::class.java).invoke(null, ins)
+            val w = bi.getMethod("getWidth").invoke(b) as Int; val h = bi.getMethod("getHeight").invoke(b) as Int
+            val px = bi.getMethod("getRGB", I, I, I, I, IntArray::class.java, I, I).invoke(b, 0, 0, w, h, null, 0, w) as IntArray
+            return Img(px, w, h)
+        }
+        fun write(i: Img, f: File, alpha: Boolean) {
+            val b = bi.getConstructor(I, I, I).newInstance(i.w, i.h, if (alpha) 2 else 1)
+            bi.getMethod("setRGB", I, I, I, I, IntArray::class.java, I, I).invoke(b, 0, 0, i.w, i.h, i.px, 0, i.w)
+            io.getMethod("write", Class.forName("java.awt.image.RenderedImage"), String::class.java, File::class.java).invoke(null, b, "png", f)
+        }
     }
+
+    private fun load(name: String): Img = Awt.read(javaClass.getResourceAsStream("/scan/$name") ?: error("missing $name"))
 
     private fun record(key: String, o: JSONObject) {
         val all = if (metrics.isFile) JSONObject(metrics.readText()) else JSONObject()
         all.put(key, o); metrics.writeText(all.toString(2))
     }
 
-    /** Side-by-side: input | output over a checkerboard, both scaled to [hgt] px high. */
+    /** Side-by-side: input | output over a checkerboard, both scaled to [hgt] px high (area average, so thin strokes survive). */
     private fun sideBySide(name: String, a: Img, b: Img, hgt: Int = 900) {
-        fun comp(i: Img, checker: Boolean): BufferedImage {
+        fun comp(i: Img, checker: Boolean): Img {
             val s = hgt.toDouble() / i.h
             val w = max(1, (i.w * s).toInt())
-            val o = BufferedImage(w, hgt, BufferedImage.TYPE_INT_RGB)
+            val o = IntArray(w * hgt)
             for (y in 0 until hgt) for (x in 0 until w) {
-                // area-average the source footprint so thin strokes survive the downscale
                 val x0 = (x / s).toInt(); val x1 = min(i.w, max(x0 + 1, ((x + 1) / s).toInt()))
                 val y0 = (y / s).toInt(); val y1 = min(i.h, max(y0 + 1, ((y + 1) / s).toInt()))
                 var r = 0.0; var g = 0.0; var bb = 0.0; var n = 0
-                val bg = if (((x / 12) + (y / 12)) % 2 == 0) 255 else 205
+                val bg = if (((x / 12) + (y / 12)) % 2 == 0) 255.0 else 205.0
                 for (yy in y0 until y1) for (xx in x0 until x1) {
                     val c = i.px[yy * i.w + xx]
                     val al = if (checker) (c ushr 24) / 255.0 else 1.0
-                    val back = if (checker) bg.toDouble() else 255.0
+                    val back = if (checker) bg else 255.0
                     r += ((c shr 16) and 255) * al + back * (1 - al); g += ((c shr 8) and 255) * al + back * (1 - al); bb += (c and 255) * al + back * (1 - al); n++
                 }
-                o.setRGB(x, y, ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (bb / n).toInt())
+                o[y * w + x] = (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (bb / n).toInt()
             }
-            return o
+            return Img(o, w, hgt)
         }
         val l = comp(a, false); val r = comp(b, true)
-        val o = BufferedImage(l.width + r.width + 16, hgt, BufferedImage.TYPE_INT_RGB)
-        val gr = o.createGraphics(); gr.color = java.awt.Color.WHITE; gr.fillRect(0, 0, o.width, hgt)
-        gr.drawImage(l, 0, 0, null); gr.drawImage(r, l.width + 16, 0, null); gr.dispose()
-        ImageIO.write(o, "png", File(out, "$name.png"))
+        val w = l.w + r.w + 16
+        val o = IntArray(w * hgt) { -1 }
+        for (y in 0 until hgt) { System.arraycopy(l.px, y * l.w, o, y * w, l.w); System.arraycopy(r.px, y * r.w, o, y * w + l.w + 16, r.w) }
+        Awt.write(Img(o, w, hgt), File(out, "$name.png"), false)
     }
 
-    private fun savePng(name: String, i: Img) {
-        val b = BufferedImage(i.w, i.h, BufferedImage.TYPE_INT_ARGB)
-        b.setRGB(0, 0, i.w, i.h, i.px, 0, i.w)
-        ImageIO.write(b, "png", File(out, "$name.png"))
-    }
+    private fun savePng(name: String, i: Img) = Awt.write(i, File(out, "$name.png"), true)
 
     private fun scan(i: Img, p: ImageScan.Params = ImageScan.Params()): ImageScan.Result = ImageScan.scan(i.px.copyOf(), i.w, i.h, p)
 
