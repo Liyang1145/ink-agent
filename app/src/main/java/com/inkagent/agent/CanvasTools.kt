@@ -917,6 +917,67 @@ class CanvasTools(
             }
         })
         reg.register(object : Tool {
+            override val name = "canvas_image"
+            override val description = "处理笔记页面上的图片（用户插入的照片/截图、AI 图块）：list 列出该页图片；scan 扫描化（纸张/屏幕照片→透明底黑色墨迹，去阴影、去浅色格线，可选 keep_color 保留墨水颜色）；crop 裁剪（rect=[l,t,r,b]，0–1 比例）；auto_crop 自动识别纸张四边形并透视矫正；trim 裁掉空白；revert 恢复原图。只在用户要求时使用。可撤销。"
+            override val parameters = obj(
+                "action" to t("string", "list | scan | crop | auto_crop | trim | revert"),
+                "index" to t("integer", "第几张图片（list 返回的序号，从 1 开始）；省略表示选中的图片，否则该页最后一张"),
+                "page" to t("integer", "页码，从 1 开始；省略表示当前页"),
+                "sensitivity" to t("number", "scan：灵敏度 -1…1，正值保留更淡的笔迹，默认 0"),
+                "keep_color" to t("boolean", "scan：保留墨水原色（默认纯黑）"),
+                "trim" to t("boolean", "scan：完成后裁掉空白（默认 true）"),
+                "auto_page" to t("boolean", "scan：先自动识别纸张并透视矫正（默认 true，识别不到就整张处理）"),
+                "rect" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "number")).put("description", "crop：[l,t,r,b] 0–1 比例"),
+                required = listOf("action"),
+            )
+            override fun execute(args: JSONObject, signal: CancelSignal): ToolResult {
+                val write = writeTarget(args, signal)
+                val e = write.editor
+                val idx = write.index
+                val action = args.optString("action")
+                val (items, sel) = onMain {
+                    resolve(write)
+                    val list = e.agentImages(idx)
+                    list to list.indexOfFirst { it === (e.controller.selectedItems().singleOrNull()?.item) }
+                }
+                if (action == "list") {
+                    if (items.isEmpty()) return ToolResult.text("第 ${idx + 1} 页没有图片")
+                    return ToolResult.text(items.mapIndexed { i, it ->
+                        "${i + 1}. ${it.image.width}×${it.image.height}px 位置(${it.rect.left.toInt()},${it.rect.top.toInt()}) 尺寸${it.rect.w.toInt()}×${it.rect.h.toInt()}" +
+                            (if (i == sel) " [选中]" else "") + (if (it.locked) " [锁定]" else "") + (if (onMain { e.agentHasOriginal(it) }) " [已编辑，可恢复原图]" else "")
+                    }.joinToString("\n"))
+                }
+                val n = if (args.has("index")) args.getInt("index") - 1 else if (sel >= 0) sel else items.lastIndex
+                val item = items.getOrNull(n) ?: return ToolResult.error("第 ${idx + 1} 页没有第 ${n + 1} 张图片（共 ${items.size} 张）")
+                if (item.locked) return ToolResult.error("这张图片已锁定")
+                val f = item.image.file
+                if (action == "revert") return onMainWrite {
+                    resolve(write)
+                    val r = e.revertImage(idx, item) ?: return@onMainWrite ToolResult.error("没有找到这张图片的原图")
+                    ToolResult.text("已恢复原图 ${r.image.width}×${r.image.height}px（可撤销）")
+                }
+                val t0 = System.currentTimeMillis()
+                val edit = when (action) {
+                    "scan" -> com.inkagent.image.ImagePipeline.scan(f, args.optDouble("sensitivity", 0.0).toFloat(), args.optBoolean("keep_color", false), args.optBoolean("trim", true), args.optBoolean("auto_page", true))
+                    "trim" -> com.inkagent.image.ImagePipeline.trim(f) ?: return ToolResult.text("没有可裁掉的空白，未修改")
+                    "auto_crop" -> com.inkagent.image.ImagePipeline.autoCrop(f) ?: return ToolResult.error("没有识别到清晰的纸张边界，未修改（可用 crop 指定 rect）")
+                    "crop" -> {
+                        val a = args.optJSONArray("rect") ?: return ToolResult.error("crop 需要 rect=[l,t,r,b]")
+                        val b = DoubleArray(4) { a.optDouble(it, if (it < 2) 0.0 else 1.0).coerceIn(0.0, 1.0) }
+                        if (b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01) return ToolResult.error("rect 太小")
+                        com.inkagent.image.ImagePipeline.crop(f, b)
+                    }
+                    else -> return ToolResult.error("未知 action：$action")
+                }
+                val ms = System.currentTimeMillis() - t0
+                return onMainWrite {
+                    resolve(write)
+                    val r = e.replaceImageWithEdit(idx, item, edit) ?: return@onMainWrite ToolResult.error("替换图片失败")
+                    ToolResult.text("已${when (edit.op) { "trim" -> "裁掉空白"; "crop" -> "裁剪"; "perspective" -> "透视矫正"; else -> "扫描化" }}：${item.image.width}×${item.image.height} → ${r.image.width}×${r.image.height}px，用时 ${ms}ms（可撤销）。${edit.detail}")
+                }
+            }
+        })
+        reg.register(object : Tool {
             override val name = "web_search"
             override val description = "联网搜索（Tavily），返回标题、链接和摘要。"
             override val parameters = obj(

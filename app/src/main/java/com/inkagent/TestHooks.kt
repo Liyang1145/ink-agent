@@ -67,6 +67,20 @@ class TestHooks(private val activity: Activity, private val agent: () -> AgentCo
             }
             if (i != null) runCatching { activity.startActivity(i) }.onFailure { Log.w(TAG, "test_pick failed", it) }
         }
+        // v0.6.32 e2e: insert a picture from the app's files dir into the note / select the last picture / open 图片处理
+        intent.getStringExtra("note_image")?.let { rel ->
+            val f = java.io.File(activity.filesDir, rel)
+            val ok = runCatching { agent()?.testEditor()?.insertImage(f.readBytes()) != null }.getOrDefault(false)
+            Log.i(TAG, "TEST_INPUT note_image $rel exists=${f.isFile} ok=$ok")
+        }
+        if (intent.getBooleanExtra("select_image", false)) {
+            val ed = agent()?.testEditor()
+            val idx = ed?.agentCurrentPage() ?: 0
+            val img = ed?.agentImages(idx)?.lastOrNull()
+            if (ed != null && img != null) ed.controller.selectOnly(idx, img)
+            Log.i(TAG, "TEST_INPUT select_image page=$idx found=${img != null}")
+        }
+        intent.getStringExtra("image_tool")?.let { m -> agent()?.testEditor()?.openSelectedImageTool(m); Log.i(TAG, "TEST_INPUT image_tool $m") }
         intent.getStringExtra("editor_text")?.let { t -> com.inkagent.ui.ImageEditorView.current?.addTextForTest(t, 40f, 40f) }
         val raw = intent.getStringExtra("pts") ?: return
         val pts = raw.split(';').mapNotNull { p ->

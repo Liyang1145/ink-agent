@@ -374,6 +374,9 @@ def main():
     note(f'notes area right edge x={notes_right}')
     cx0 = int(notes_right * 0.12)
     oy, s = int(H * 0.30), int(H * 0.06)
+    if SCEN == 'image':
+        safe(run_image_tools, W, H, ex)
+        return finish()
 
     # ---------------- finger strokes: "x^2 = 4" + a long line for the eraser ----------------
     select_tool('笔')
@@ -617,6 +620,7 @@ def main():
     safe(run_pickers, W, H, ex)
     safe(run_typography, ex)
     safe(run_typography2, ex)
+    safe(run_image_tools, W, H, ex)
     return finish()
 
 # v0.6.29: the user's Cramer's-rule answer (Honor tablet photo): step blocks came out at different sizes, the
@@ -718,6 +722,139 @@ def run_typography2(ex):
     check('typo2: scale ruler found and css→pixel factor measured', bool(px) and all(a > 0 for a, b in px), f'px(measured/assumed)={sorted(set(px))}')
     rt = [tuple(map(int, m.groups())) for l in lines for m in [re.search(r'right=(\d+)/(\d+)', l)] if m]
     check('typo2: no block past the right page margin', bool(rt) and all(a <= b + 1 for a, b in rt), f'right={rt}')
+
+# v0.6.32: 扫描化 / 裁剪 on a note picture. A synthetic photo (shaded grid paper in perspective on a wooden desk,
+# app/src/test/resources/scan/) is inserted into a note, cropped with the auto-detected page outline (perspective
+# corrected), scanned to black ink on transparent, undone/redone; then the agent tool path (canvas_image) on a
+# screenshot: scan → trim → revert.
+def istate(tag=''):
+    st = state(tag)
+    return st.get('noteImages') or [], st.get('imageTool') or {}, st
+
+def tool_tap(tool, label):
+    b = (tool.get('buttons') or {}).get(label)
+    if not b: note(f'!! tool button not found: {label} in {list((tool.get("buttons") or {}).keys())}'); return False
+    tap(b[0], b[1]); return True
+
+def wait_tool_closed(limit=40):
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        imgs, tool, st = istate('wait_tool')
+        if not tool.get('open'): return imgs, st
+        time.sleep(2)
+    return istate('wait_tool_timeout')[0], {}
+
+def applog_lines(key):
+    log = adb('shell run-as com.inkagent cat files/applog.txt', timeout=30) or ''
+    return [l for l in log.splitlines() if key in l]
+
+def run_image_tools(W, H, ex):
+    note('---- v0.6.32 扫描化 / 裁剪 on a note picture ----')
+    r0 = exec_tool(ex, 'app_notes', {'action': 'create', 'name': '图片扫描0632'}); note('image note -> ' + r0[:100]); time.sleep(4)
+    wait_ready(ex)
+    for f in ['syn_desk.jpg', 'syn_screen.png']:
+        adb(f'push app/src/test/resources/scan/{f} /data/local/tmp/{f}'); adb(f'shell chmod 644 /data/local/tmp/{f}')
+        adb(f"shell run-as {PKG} cp /data/local/tmp/{f} files/{f}")
+    truth = json.load(open('app/src/test/resources/scan/syn_desk_quad.json'))['quad']
+    adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es note_image syn_desk.jpg"); time.sleep(3)
+    imgs, tool, st = istate('inserted')
+    check('image: synthetic desk photo inserted into the note (1500×2000)', len(imgs) == 1 and imgs[0]['w'] == 1500 and imgs[0]['h'] == 2000, str(imgs)[:300])
+    if not imgs: return
+    rect0 = imgs[0]['rect']
+    adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --ez select_image true"); time.sleep(2)
+    shot('image_selected')
+    txt = all_text()
+    check('image: selection bar offers 扫描化 and 裁剪 for a lone picture', '扫描化' in txt and '裁剪' in txt, f'canEdit={istate("sel")[2].get("canEditImage")}')
+    # ---- 裁剪: auto-detected page, perspective-corrected ----
+    if not tap_label('裁剪', exact=True):
+        adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es image_tool crop")
+    time.sleep(5)
+    imgs, tool, st = istate('crop_open')
+    for _ in range(5):
+        if tool.get('autoDone'): break
+        time.sleep(2); imgs, tool, st = istate('crop_open2')
+    shot('image_crop_auto')
+    auto = tool.get('auto') or {}
+    aq = auto.get('quad') or []
+    worst = max((((aq[2 * i] - truth[i][0]) ** 2 + (aq[2 * i + 1] - truth[i][1]) ** 2) ** 0.5 for i in range(4)), default=1e9) if len(aq) == 8 else 1e9
+    check('crop: 图片处理 opens on 裁剪', tool.get('open') is True and tool.get('mode') == 'crop', str({k: tool.get(k) for k in ('open', 'mode', 'status')}))
+    check('crop: page outline auto-detected (conf ≥ 0.5, corners within 1.5% of the diagonal) and adopted', (auto.get('conf') or 0) >= 0.5 and worst < 0.015 * 2500 and tool.get('quad') == aq,
+          f'auto={auto} worst={worst:.1f}px quad={tool.get("quad")}')
+    # drag the top-left handle a little (finger) and put it back with 自动识别纸张
+    hs = tool.get('handles') or []
+    if hs:
+        swipe(hs[0][0], hs[0][1], hs[0][0] + 40, hs[0][1] + 30, 500)
+        _, t2, _ = istate('dragged')
+        check('crop: dragging a corner handle moves that corner only', t2.get('quad', [])[:2] != aq[:2] and t2.get('quad', [])[2:] == aq[2:], f'{aq} -> {t2.get("quad")}')
+        tool_tap(t2, '自动识别纸张'); time.sleep(1)
+        _, t3, _ = istate('reauto')
+        check('crop: 自动识别纸张 restores the detected outline', t3.get('quad') == aq, str(t3.get('quad')))
+        tool = t3
+    tool_tap(tool, '完成')
+    imgs, st = wait_tool_closed()
+    shot('image_cropped')
+    c = imgs[0] if imgs else {}
+    asp = c.get('w', 1) / max(1, c.get('h', 1))
+    check('crop: picture replaced by the perspective-corrected page (size changed, aspect ≈ 1400:1900, original kept)',
+          bool(c) and (c['w'], c['h']) != (1500, 2000) and abs(asp - 1400 / 1900) < 0.06 and c.get('edited') is True, str(c)[:300])
+    check('crop: one picture on the page, still selected (menu up)', len(imgs) == 1 and st.get('selMenu') is True, f'n={len(imgs)} selMenu={st.get("selMenu")}')
+    cropped = (c.get('w'), c.get('h'))
+    # ---- 扫描化 ----
+    if not tap_label('扫描化', exact=True):
+        adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es image_tool scan")
+    time.sleep(3)
+    for _ in range(10):
+        _, tool, _ = istate('scan_open')
+        if tool.get('preview'): break
+        time.sleep(2)
+    shot('image_scan_preview')
+    check('scan: 扫描化 tab shows a live preview', tool.get('open') is True and tool.get('mode') == 'scan' and tool.get('preview') is True, str(tool.get('status')))
+    tool_tap(tool, '完成')
+    t0 = time.time()
+    imgs, st = wait_tool_closed(60)
+    shot('image_scanned')
+    c = imgs[0] if imgs else {}
+    s_ = c.get('stats') or {}
+    ap = [l for l in applog_lines('InkImage') if ' apply ' in l]
+    ms = [int(m.group(1)) for l in ap for m in [re.search(r'total=(\d+)ms', l)] if m]
+    note('InkImage apply: ' + ' || '.join(l.split('InkImage', 1)[1][:300] for l in ap[-2:]))
+    check('scan: picture is black ink on transparent (alpha present, ≥80% transparent, ink dark)',
+          s_.get('hasAlpha') is True and s_.get('transparent', 0) >= 0.8 and s_.get('inkDark', 0) >= 0.9 and s_.get('ink', 0) > 0.005, str(c)[:300])
+    check('scan: 完成后裁掉空白 trimmed it', bool(c) and c['w'] < cropped[0] and c['h'] < cropped[1], f'{cropped} -> {(c.get("w"), c.get("h"))}')
+    check('scan: full-resolution scan on the emulator within 4 s', bool(ms) and ms[-1] < 4000, f'apply ms={ms}')
+    scanned = (c.get('w'), c.get('h'))
+    # ---- undo / redo ----
+    tap_label('撤销', exact=True); time.sleep(2)
+    imgs, _, _ = istate('undo1')
+    u1 = imgs[0] if imgs else {}
+    check('undo: 撤销 restores the cropped photo (no alpha)', (u1.get('w'), u1.get('h')) == cropped and not (u1.get('stats') or {}).get('hasAlpha'), str(u1)[:200])
+    tap_label('撤销', exact=True); time.sleep(2)
+    imgs, _, _ = istate('undo2')
+    u2 = imgs[0] if imgs else {}
+    check('undo: 撤销 again restores the original photo and its place', (u2.get('w'), u2.get('h')) == (1500, 2000) and u2.get('rect') == rect0, str(u2)[:200])
+    tap_label('重做', exact=True); time.sleep(1.5); tap_label('重做', exact=True); time.sleep(2)
+    imgs, _, _ = istate('redo')
+    r2 = imgs[0] if imgs else {}
+    check('redo: 重做 twice brings the scan back', (r2.get('w'), r2.get('h')) == scanned, str(r2)[:200])
+    shot('image_redo')
+    # ---- agent tool path on a screenshot: scan → trim → revert ----
+    adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} --es note_image syn_screen.png"); time.sleep(3)
+    lst = exec_tool(ex, 'canvas_image', {'action': 'list'}); note('canvas_image list -> ' + lst[:300])
+    check('agent: canvas_image list shows both pictures', lst.startswith('OK') and '2.' in lst and '1280×800' in lst, lst[:300])
+    r = exec_tool(ex, 'canvas_image', {'action': 'scan', 'index': 2, 'trim': False}, wait=60); note('canvas_image scan -> ' + r[:400])
+    imgs, _, _ = istate('agent_scan')
+    sc = imgs[1] if len(imgs) > 1 else {}
+    s2 = sc.get('stats') or {}
+    check('agent: canvas_image scan → screenshot text on transparent', r.startswith('OK') and s2.get('hasAlpha') is True and s2.get('transparent', 0) > 0.9 and (sc.get('w'), sc.get('h')) == (1280, 800), str(sc)[:300])
+    r = exec_tool(ex, 'canvas_image', {'action': 'trim', 'index': 2}); note('canvas_image trim -> ' + r[:300])
+    imgs, _, _ = istate('agent_trim')
+    tr = imgs[1] if len(imgs) > 1 else {}
+    check('agent: canvas_image trim crops to the text', r.startswith('OK') and tr.get('w', 9999) < 1280 and tr.get('h', 9999) < 800, str(tr)[:200])
+    r = exec_tool(ex, 'canvas_image', {'action': 'revert', 'index': 2}); note('canvas_image revert -> ' + r[:300])
+    imgs, _, _ = istate('agent_revert')
+    rv = imgs[1] if len(imgs) > 1 else {}
+    check('agent: canvas_image revert → original screenshot (after two edits)', r.startswith('OK') and (rv.get('w'), rv.get('h')) == (1280, 800) and not (rv.get('stats') or {}).get('hasAlpha'), str(rv)[:200])
+    shot('image_agent_done')
 
 def color_near(scr, x, y, rgb, r=10, tol=60):
     """Some pixel within r (vertically and horizontally) of (x, y) within tol of rgb on every channel."""

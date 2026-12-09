@@ -6376,6 +6376,171 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }.sortedByDescending { it.second }.map { it.first }
     }
 
+    // --- v0.6.32: 扫描化 / 裁剪 / 裁掉空白 / 恢复原图 on a note picture ---
+
+    private val imageOriginals by lazy { com.inkagent.image.ImageOriginals(java.io.File(appContext.filesDir, "image_originals")) }
+
+    /** The lone selected, unlocked picture and its page. */
+    private fun soleImage(): Pair<Int, ImageItem>? {
+        val sel = controller.selectedItems()
+        if (sel.size != 1) return null
+        val it = sel[0].item as? ImageItem ?: return null
+        if (it.locked) return null
+        return sel[0].pageIndex to it
+    }
+
+    override fun canEditSelectedImage(): Boolean = !canvasOpen && soleImage() != null
+
+    override fun openSelectedImageTool(mode: String) {
+        val (index, item) = soleImage() ?: return
+        val act = com.inkagent.AgentBridge.activity?.get() ?: run { message = "无法打开图片处理"; return }
+        selectionMenu = null
+        com.inkagent.image.NoteImageTool.open(act, item.image.file, mode) { e -> replaceImageWithEdit(index, item, e) }
+    }
+
+    override fun trimSelectedImage() {
+        val (index, item) = soleImage() ?: return
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val r = runCatching { com.inkagent.image.ImagePipeline.trim(item.image.file) }
+            main.post {
+                r.onSuccess { e -> if (e == null) message = "没有可裁掉的空白" else replaceImageWithEdit(index, item, e) }
+                    .onFailure { message = "裁掉空白失败：${it.javaClass.simpleName}" }
+            }
+        }.start()
+    }
+
+    override fun canRevertSelectedImage(): Boolean = soleImage()?.let { imageOriginals.lookup(it.second.image.file) != null } ?: false
+
+    override fun revertSelectedImage() {
+        val (index, item) = soleImage() ?: return
+        revertImage(index, item)
+    }
+
+    /** A point (dx, dy) in the picture's own axes (before its quarter turn, mirror and free turn) → page offset from its centre. */
+    private fun imageAxesToPage(item: ImageItem, dx: Double, dy: Double): Pair<Double, Double> {
+        val o = Math.toRadians((((item.orientation % 360) + 360) % 360).toDouble())
+        var x = dx * Math.cos(o) - dy * Math.sin(o)
+        var y = dx * Math.sin(o) + dy * Math.cos(o)
+        if (item.flip.x) x = -x
+        if (item.flip.y) y = -y
+        val a = item.angle
+        return (x * Math.cos(a) - y * Math.sin(a)) to (x * Math.sin(a) + y * Math.cos(a))
+    }
+
+    private fun turned(item: ImageItem) = (((item.orientation % 360) + 360) % 360).let { it == 90 || it == 270 }
+
+    private fun writeNoteImage(bytes: ByteArray, prefix: String): Pair<java.io.File, com.xnotes.core.pal.ImageSize> {
+        var last: Throwable? = null
+        for (dir in listOf(imageDir, java.io.File(appContext.cacheDir, "agentimg"))) {
+            try {
+                if (!dir.exists() && !dir.mkdirs() && !dir.exists()) throw java.io.IOException("无法创建目录 ${dir.path}")
+                val f = java.io.File(dir, prefix + System.nanoTime().toString(36) + ".png")
+                f.writeBytes(bytes)
+                val size = imageCodec.probeFile(f.path) ?: run {
+                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(f.path, o)
+                    if (o.outWidth > 0 && o.outHeight > 0) com.xnotes.core.pal.ImageSize(o.outWidth, o.outHeight) else null
+                } ?: run { f.delete(); throw IllegalStateException("无法读取刚写入的图片") }
+                return f to size
+            } catch (t: Throwable) { last = t }
+        }
+        throw IllegalStateException("写入图片失败：${last?.message}")
+    }
+
+    private fun swapImage(index: Int, old: ImageItem, item: ImageItem): Boolean {
+        val page = pageAt(index) ?: return false
+        val slot = page.items.indexOfFirst { it === old }
+        if (slot < 0) { message = "图片已不在页面上"; return false }
+        val before = page.items.toList()
+        val after = before.toMutableList().apply { this[slot] = item }
+        val command = com.xnotes.core.history.ReplacePageItems(page, before, after)
+        controller.clearSelection()
+        command.redo()
+        history.push(command)
+        state.invalidatePage(page)
+        state.document.dirty = true
+        refreshContent()
+        view.requestRender()
+        controller.selectOnly(index, item)
+        return true
+    }
+
+    /**
+     * Replace note picture [old] on page [index] with [e] (an edit of it) as one undo step. The new picture keeps the
+     * old one's page units per pixel, quarter turn, mirror and free turn; its centre moves to where the kept region was.
+     * The original is remembered for 恢复原图.
+     */
+    fun replaceImageWithEdit(index: Int, old: ImageItem, e: com.inkagent.image.ImageEdit): ImageItem? {
+        val (file, size) = runCatching { writeNoteImage(e.png, "ed") }.getOrElse { message = it.message; return null }
+        val turned = turned(old)
+        val iw = if (turned) old.rect.h else old.rect.w
+        val ih = if (turned) old.rect.w else old.rect.h
+        val unit = iw / e.baseW
+        val nw = e.outW * unit
+        val nh = e.outH * unit
+        val dx = ((e.box[0] + e.box[2]) / 2 - 0.5) * iw
+        val dy = ((e.box[1] + e.box[3]) / 2 - 0.5) * ih
+        val (px, py) = imageAxesToPage(old, dx, dy)
+        val c = old.rect.center
+        val rw = if (turned) nh else nw
+        val rh = if (turned) nw else nh
+        val item = ImageItem(ImageData(file, size.width, size.height), Rect(c.x + px - rw / 2, c.y + py - rh / 2, rw, rh), old.orientation, old.angle, old.flip)
+        runCatching { imageOriginals.remember(e.png, old.image.file, iw, nw, dx, dy) }
+            .onFailure { com.inkagent.AppLog.e("InkImage", "remember original failed", it) }
+        if (!swapImage(index, old, item)) { file.delete(); return null }
+        com.inkagent.AppLog.i("InkImage", "replaced page=$index op=${e.op} ${old.image.width}x${old.image.height} -> ${size.width}x${size.height} rect=${item.rect} ${e.detail}")
+        message = when {
+            e.op.startsWith("scan") -> "已扫描化（可撤销；更多 → 恢复原图）"
+            e.op == "trim" -> "已裁掉空白（可撤销）"
+            else -> "已裁剪（可撤销；更多 → 恢复原图）"
+        }
+        return item
+    }
+
+    /** 恢复原图: the first original of an edited picture, placed where it was relative to the edit. One undo step. */
+    fun revertImage(index: Int, old: ImageItem): ImageItem? {
+        val entry = imageOriginals.lookup(old.image.file) ?: run { message = "没有找到原图"; return null }
+        val (file, size) = runCatching { writeNoteImage(entry.blob.readBytes(), "or") }.getOrElse { message = it.message; return null }
+        val turned = turned(old)
+        val iw = if (turned) old.rect.h else old.rect.w
+        val wO = entry.ratio * iw
+        val hO = wO * size.height / size.width.coerceAtLeast(1)
+        val (px, py) = imageAxesToPage(old, entry.offX * iw, entry.offY * iw)
+        val c = old.rect.center
+        val rw = if (turned) hO else wO
+        val rh = if (turned) wO else hO
+        val item = ImageItem(ImageData(file, size.width, size.height), Rect(c.x + px - rw / 2, c.y + py - rh / 2, rw, rh), old.orientation, old.angle, old.flip)
+        if (!swapImage(index, old, item)) { file.delete(); return null }
+        com.inkagent.AppLog.i("InkImage", "reverted page=$index -> ${size.width}x${size.height} rect=${item.rect}")
+        message = "已恢复原图（可撤销）"
+        return item
+    }
+
+    /** Pictures on page [index] in z-order (agent tool / e2e). */
+    fun agentImages(index: Int): List<ImageItem> = pageAt(index)?.items?.filterIsInstance<ImageItem>().orEmpty()
+
+    fun agentImageEditable(item: ImageItem) = !item.locked
+
+    fun agentHasOriginal(item: ImageItem) = imageOriginals.lookup(item.image.file) != null
+
+    /** Debug: every picture on the current page with its size, rect and pixel statistics. */
+    fun debugImages(): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        val idx = agentCurrentPage()
+        agentImages(idx).forEachIndexed { i, it ->
+            val o = org.json.JSONObject().put("index", i + 1).put("page", idx + 1).put("w", it.image.width).put("h", it.image.height)
+                .put("rect", org.json.JSONArray().put(it.rect.left.toInt()).put(it.rect.top.toInt()).put(it.rect.w.toInt()).put(it.rect.h.toInt()))
+                .put("file", it.image.file.name).put("edited", agentHasOriginal(it))
+            runCatching {
+                val b = com.xnotes.platform.ImageDecoder.decodeSampledFile(it.image.file.path, 800, 800)
+                if (b != null) o.put("stats", com.inkagent.image.ImageOps.alphaStats(com.inkagent.image.ImageOps.pixels(b)))
+            }
+            arr.put(o)
+        }
+        return arr
+    }
+
     // --- selection edits ---
 
     override fun deleteSelection() = controller.deleteSelection()

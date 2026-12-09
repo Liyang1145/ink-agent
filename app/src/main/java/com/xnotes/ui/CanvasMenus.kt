@@ -127,6 +127,21 @@ interface SelectionMenuHost : SwatchHost {
 
     /** InkAgent: render the selection to PNG and put it in the agent composer's attachment tray (never sends). */
     fun addSelectionToAgent() {}
+
+    /** v0.6.32: true when the selection is one unlocked picture (photo, screenshot, AI block) that 扫描化/裁剪 can edit. */
+    fun canEditSelectedImage(): Boolean = false
+
+    /** Open the fullscreen 图片处理 view on that picture, on its 扫描化 ("scan") or 裁剪 ("crop") tab. */
+    fun openSelectedImageTool(mode: String) {}
+
+    /** 裁掉空白 straight from the menu, as one undo step. */
+    fun trimSelectedImage() {}
+
+    /** True when the selected picture is an edited one whose original is still kept. */
+    fun canRevertSelectedImage(): Boolean = false
+
+    /** Put the original back (one undo step). */
+    fun revertSelectedImage() {}
 }
 
 /**
@@ -144,7 +159,8 @@ fun SelectionMenu(host: SelectionMenuHost) {
     var styleOpen by remember { mutableStateOf(false) }
 
     val barHeightPx = with(density) { 48.dp.toPx() }
-    val barWidthPx = with(density) { (5 * 46 + 96).dp.toPx() }
+    val imageTools = host.canEditSelectedImage()
+    val barWidthPx = with(density) { (5 * 46 + 96 + (if (imageTools) 150 else 0)).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
     val centerX = ((rect.left + rect.right) / 2.0).toFloat()
     val xPx = (centerX - barWidthPx / 2f).coerceAtLeast(with(density) { 8.dp.toPx() })
@@ -176,6 +192,17 @@ fun SelectionMenu(host: SelectionMenuHost) {
                     SelectionStylePopup(host) { host.restyleSelection(null, null); styleOpen = false }
                 }
             }
+            if (imageTools) {
+                // v0.6.32: a lone picture gets 扫描化 / 裁剪 right on the bar
+                androidx.compose.material3.TextButton(
+                    onClick = { host.openSelectedImageTool("scan") },
+                    modifier = Modifier.height(46.dp),
+                ) { Text("扫描化", color = palette.accent.toComposeColor(), fontSize = 14.sp) }
+                androidx.compose.material3.TextButton(
+                    onClick = { host.openSelectedImageTool("crop") },
+                    modifier = Modifier.height(46.dp),
+                ) { Text("裁剪", color = palette.accent.toComposeColor(), fontSize = 14.sp) }
+            }
             androidx.compose.material3.TextButton(
                 onClick = { host.addSelectionToAgent() },
                 modifier = Modifier.height(46.dp),
@@ -187,6 +214,14 @@ fun SelectionMenu(host: SelectionMenuHost) {
                     onDismissRequest = { overflowOpen = false },
                     properties = PopupProperties(focusable = false),
                 ) {
+                    if (imageTools) {
+                        DropdownMenuItem(text = { Text("扫描化…") }, onClick = { overflowOpen = false; host.openSelectedImageTool("scan") })
+                        DropdownMenuItem(text = { Text("裁剪 / 透视矫正…") }, onClick = { overflowOpen = false; host.openSelectedImageTool("crop") })
+                        DropdownMenuItem(text = { Text("裁掉空白") }, onClick = { overflowOpen = false; host.trimSelectedImage() })
+                        if (host.canRevertSelectedImage()) {
+                            DropdownMenuItem(text = { Text("恢复原图") }, onClick = { overflowOpen = false; host.revertSelectedImage() })
+                        }
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.bring_to_front)) },
                         onClick = { overflowOpen = false; host.bringToFront(); host.dismissSelectionMenu() },

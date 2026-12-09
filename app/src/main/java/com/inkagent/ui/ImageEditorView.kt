@@ -213,6 +213,15 @@ class ImageEditorView(ctx: Context, private val src: Bitmap, private val host: H
         }
         named["保存到相册"] = save
         moreMenu.addView(save, LinearLayout.LayoutParams(-1, dp(44f)))
+        // v0.6.32: 扫描化 / 裁剪 on the (annotated) picture; the result replaces the attachment
+        for ((label, mode) in listOf("扫描化…" to "scan", "裁剪 / 透视矫正…" to "crop")) {
+            val b = textButton(label, Color.WHITE, 15f).apply {
+                setPadding(dp(18f), 0, dp(18f), 0); gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setOnClickListener { moreMenu.visibility = View.GONE; openImageTool(mode) }
+            }
+            named[label] = b
+            moreMenu.addView(b, LinearLayout.LayoutParams(-1, dp(44f)))
+        }
         addView(moreMenu, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { bottomMargin = dp(62f); marginEnd = dp(12f) })
 
         setOnApplyWindowInsetsListener { v, ins ->
@@ -250,10 +259,28 @@ class ImageEditorView(ctx: Context, private val src: Bitmap, private val host: H
     /** Back: close the text bar / ⋯ menu first, then leave the editor (discarding edits, like 取消). */
     fun handleBack() {
         when {
+            imgTool != null -> imgTool?.close()
             textBar.visibility == View.VISIBLE -> endText(false)
             moreMenu.visibility == View.VISIBLE -> moreMenu.visibility = View.GONE
             else -> close()
         }
+    }
+
+    private var imgTool: com.inkagent.image.ImageToolView? = null
+
+    private fun openImageTool(mode: String) {
+        if (imgTool != null || busy) return
+        if (textBar.visibility == View.VISIBLE) endText(true)
+        val bmp = render()
+        lateinit var v: com.inkagent.image.ImageToolView
+        v = com.inkagent.image.ImageToolView(context, bmp, mode, object : com.inkagent.image.ImageToolView.Host {
+            override fun onApply(edit: com.inkagent.image.ImageEdit) { removeView(v); imgTool = null; lastAction = "tool:${edit.op}"; host.onReplace(edit.png) }
+            override fun onClose() { removeView(v); imgTool = null; requestFocus() }
+            override fun toast(s: String) = host.toast(s)
+        })
+        imgTool = v
+        addView(v, LayoutParams(-1, -1))
+        lastAction = "tool-open:$mode"
     }
 
     private fun close() {

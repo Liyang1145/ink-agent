@@ -33,6 +33,8 @@ import java.util.concurrent.TimeUnit
 /** Static hooks the xnotes editor calls into (selection → agent tray). */
 object AgentBridge {
     @Volatile var controller: AgentController? = null
+    /** v0.6.32: the activity the note editor's fullscreen image tool attaches to. */
+    @Volatile var activity: java.lang.ref.WeakReference<Activity>? = null
     fun attachPng(bytes: ByteArray) { controller?.addAttachmentPng(bytes) }
 }
 
@@ -858,10 +860,14 @@ class AgentController(private val activity: Activity, private val editorRef: () 
         updateHeader(); pushStats()
         if (settings.provider()?.apiKey.isNullOrBlank()) panel.notice("先点右上角设置，给服务商填 API 密钥（默认 DeepSeek）。也可以把密钥和 API 地址直接发给我，我来帮你配置。")
         AgentBridge.controller = this
+        AgentBridge.activity = java.lang.ref.WeakReference(activity)
         onActivityResumed()
     }
 
     // ---------------- debug hooks for tests/e2e.py ----------------
+    /** v0.6.32 e2e: the note editor (insert a test picture, select it). */
+    fun testEditor(): Editor? = editorRef()
+
     fun applyTestExtras(i: android.content.Intent?) {
         if (activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         i ?: return
@@ -943,6 +949,9 @@ class AgentController(private val activity: Activity, private val editorRef: () 
             o.put("attachInfo", ai)
             o.put("editor", editorView?.debugJson()?.put("host", if (editorInOverlay) "overlay" else "app") ?: JSONObject().put("open", false))
             o.put("lastClipUri", lastClipUri).put("lastSavedUri", lastSavedUri)
+            // v0.6.32: note pictures on the current page and the 图片处理 view
+            runCatching { editorRef()?.let { ed -> o.put("noteImages", ed.debugImages()).put("canEditImage", ed.canEditSelectedImage()).put("canRevertImage", ed.canRevertSelectedImage()).put("selMenu", ed.selectionMenu != null) } }
+            o.put("imageTool", com.inkagent.image.ImageToolView.current?.debugJson() ?: JSONObject().put("open", false))
             runCatching { o.put("sessions", JSONObject(host.listSessions())) }
             o.put("providerId", settings.providerId).put("providerName", settings.provider()?.name ?: "").put("model", settings.model)
                 .put("builtinKey", settings.usingBuiltin()).put("builtinAvailable", BuiltinKey.available)

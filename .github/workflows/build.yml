@@ -42,3 +42,9 @@ jobs:
       # (the release script deletes it right after downloading).
       - uses: actions/upload-artifact@v4
         with: { name: InkAgent-debug, path: app/build/outputs/apk/debug/*.apk, retention-days: 1 }
+      # v0.6.32: 扫描化/裁剪 core (pure Kotlin) on synthetic photos; before/after shots + metrics.json as an artifact
+      - name: Image scan/crop unit tests
+        run: ./gradlew testDebugUnitTest --tests 'com.inkagent.image.*' --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: scan-shots, path: app/build/scan-shots, retention-days: 1 }

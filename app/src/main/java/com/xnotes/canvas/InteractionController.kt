@@ -3436,6 +3436,12 @@ class InteractionController(
     /** InkAgent: a snapshot of what is selected right now (page index + item). */
     fun selectedItems(): List<Selected> = selection.toList()
 
+    /** v0.6.32: select exactly [item] on page [pageIndex] and show its menu (after an image edit replaced it). */
+    fun selectOnly(pageIndex: Int, item: CanvasItem) {
+        setSelection(listOf(Selected(pageIndex, item)))
+        refreshSelectionMenu()
+    }
+
     fun selectAll() {
         val all = ArrayList<Selected>()
         state.document.pages.forEachIndexed { i, page ->
