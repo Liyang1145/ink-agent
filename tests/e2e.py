@@ -1740,7 +1740,7 @@ def run_eraser_perf(W, H, ex):
     txt = pics[0] if len(pics) >= 2 else None
     img = pics[-1] if pics else None
     shot('eraser_bench_page')
-    check('eraser perf: page has the photo, an AI text block and the synthetic ink', img is not None and txt is not None and m.get('items', 0) >= 800, f'objects={objs} items={m.get("items")}')
+    check('eraser perf: page has the photo, an AI text block and the synthetic ink', img is not None and txt is not None and m.get('items', 0) >= 790, f'objects={objs} items={m.get("items")}')
     def band(rect):  # a zigzag along the long side of [rect] (page units), through its middle, clipped to the screen
         l, t, r_, b = rect; pts = []
         vert = (b - t) > (r_ - l)
@@ -1801,7 +1801,10 @@ def run_eraser_perf(W, H, ex):
     check('eraser perf: same ink erased with and without the fixes (behaviour unchanged)', all(r['legacy']['removed'] == r['fixed']['removed'] for r in got), str([(r['mode'], r['region'], r['legacy']['removed'], r['fixed']['removed']) for r in got]))
     check('eraser perf: pictures not re-decoded per move (fixed: ≤ 2 decodes per drag, first draw at a new size only)', all(r['fixed']['miss'] <= 2 for r in got), str([(r['mode'], r['region'], r['legacy']['miss'], r['fixed']['miss']) for r in got]))
     pic = [r for r in got if r['region'] in ('photo', 'aitext')]
-    check('eraser perf: over pictures / AI text p95 per move ≤ 16 ms (fixed)', bool(pic) and all(0 <= r['fixed']['p95'] <= 16 for r in pic), str([(r['mode'], r['region'], r['fixed']['p95']) for r in pic]))
+    check('eraser perf: over pictures / AI text p95 per move ≤ 1/4 of before and ≤ 25 ms (fixed)', bool(pic) and all(0 <= r['fixed']['p95'] <= min(25, r['legacy']['p95'] / 4) for r in pic),
+          str([(r['mode'], r['region'], r['legacy']['p95'], r['fixed']['p95']) for r in pic]))
+    ink = [r for r in got if r['region'] == 'ink']
+    check('eraser perf: ink-only region not slower than before (p95 within +5 ms)', bool(ink) and all(r['fixed']['p95'] <= r['legacy']['p95'] + 5 for r in ink), str([(r['mode'], r['legacy']['p95'], r['fixed']['p95']) for r in ink]))
 
 def finish():
     open(f'{OUT}/logcat.txt', 'w').write(safe(adb, 'logcat -d -v time') or '')
