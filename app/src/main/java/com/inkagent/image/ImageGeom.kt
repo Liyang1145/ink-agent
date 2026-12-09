@@ -219,18 +219,49 @@ object ImageGeom {
         return Image(out, ow, oh)
     }
 
-    /** Output size of the rectified page: the longer of each pair of opposite sides, longest side ≤ [maxSide]. */
-    fun warpSize(q: DoubleArray, maxSide: Int = 4096): IntArray {
+    /**
+     * Output size of the rectified page. The page's true aspect ratio is recovered from the perspective itself
+     * (Zhang & He, "Whiteboard scanning and image enhancement", 2007): with the principal point at the photo centre,
+     * the quad's vanishing geometry gives the focal length f and then w/h. When the quad is too close to affine
+     * (f² ≤ 0, e.g. sides clipped by the photo border) or the estimate is implausible, the longer of each pair of
+     * opposite sides is used. The longer measured side keeps its length; longest side ≤ [maxSide].
+     */
+    fun warpSize(q: DoubleArray, imgW: Int, imgH: Int, maxSide: Int = 4096): IntArray {
         fun len(i: Int, j: Int) = hypot(q[2 * i] - q[2 * j], q[2 * i + 1] - q[2 * j + 1])
-        var ow = max(len(0, 1), len(3, 2)); var oh = max(len(0, 3), len(1, 2))
+        val mw = max(len(0, 1), len(3, 2)); val mh = max(len(0, 3), len(1, 2))
+        val naive = mw / max(1e-6, mh)
+        val r = trueAspect(q, imgW, imgH)?.takeIf { it > naive / 1.6 && it < naive * 1.6 } ?: naive
+        var ow: Double; var oh: Double
+        if (mw / r >= mh) { ow = mw; oh = mw / r } else { oh = mh; ow = mh * r }
         val s = min(1.0, maxSide / max(ow, oh))
         ow *= s; oh *= s
         return intArrayOf(max(1, ow.roundToInt()), max(1, oh.roundToInt()))
     }
 
+    /** w/h of the rectangle the quad (TL, TR, BR, BL) is a photo of, or null when it can't be told (near-affine). */
+    fun trueAspect(q: DoubleArray, imgW: Int, imgH: Int): Double? {
+        val u0 = imgW / 2.0; val v0 = imgH / 2.0
+        fun p(i: Int) = doubleArrayOf(q[2 * i] - u0, q[2 * i + 1] - v0, 1.0)
+        val m1 = p(0); val m2 = p(1); val m4 = p(2); val m3 = p(3)
+        fun cross(a: DoubleArray, b: DoubleArray) = doubleArrayOf(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+        fun dot(a: DoubleArray, b: DoubleArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        val d2 = dot(cross(m2, m4), m3); val d3 = dot(cross(m3, m4), m2)
+        if (abs(d2) < 1e-9 || abs(d3) < 1e-9) return null
+        val k2 = dot(cross(m1, m4), m3) / d2; val k3 = dot(cross(m1, m4), m2) / d3
+        val n2 = DoubleArray(3) { k2 * m2[it] - m1[it] }; val n3 = DoubleArray(3) { k3 * m3[it] - m1[it] }
+        if (abs(n2[2] * n3[2]) < 1e-12) return null
+        val f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2])
+        val diag = hypot(imgW.toDouble(), imgH.toDouble())
+        if (!(f2 > (0.2 * diag) * (0.2 * diag) && f2 < (20 * diag) * (20 * diag))) return null
+        val a = (n2[0] * n2[0] + n2[1] * n2[1]) / f2 + n2[2] * n2[2]
+        val b = (n3[0] * n3[0] + n3[1] * n3[1]) / f2 + n3[2] * n3[2]
+        if (a <= 0 || b <= 0) return null
+        return sqrt(a / b)
+    }
+
     /** Perspective-correct the quad [q] (TL, TR, BR, BL) to an upright rectangle; bilinear, ARGB channels separately. */
     fun warp(px: IntArray, w: Int, h: Int, q: DoubleArray, maxSide: Int = 4096): Image {
-        val sz = warpSize(q, maxSide)
+        val sz = warpSize(q, w, h, maxSide)
         val ow = sz[0]; val oh = sz[1]
         val H = homography(doubleArrayOf(0.0, 0.0, ow.toDouble(), 0.0, ow.toDouble(), oh.toDouble(), 0.0, oh.toDouble()), q)
         val out = IntArray(ow * oh)

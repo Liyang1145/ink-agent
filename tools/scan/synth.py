@@ -72,7 +72,24 @@ desk = np.zeros((DH, DW, 3), np.float32)
 yy, xx = np.mgrid[0:DH, 0:DW].astype(np.float32)
 wood = 0.5 + 0.5 * np.sin(xx / 13.0 + 3 * np.sin(yy / 90.0))
 desk[..., 0] = 105 + 30 * wood; desk[..., 1] = 72 + 20 * wood; desk[..., 2] = 48 + 12 * wood
-quad = [(230, 210), (1290, 300), (1400, 1820), (120, 1700)]  # TL TR BR BL in desk px
+# a real pinhole camera (principal point at the photo centre) looking at the page tilted in 3-D, so the
+# perspective is physically consistent (the app recovers the page's aspect ratio from it)
+def project_page():
+    f = 1.15 * max(DW, DH)
+    ax, ay, az = math.radians(24), math.radians(-12), math.radians(5)   # tilt about x (top away), y, and a small roll
+    Rx = np.array([[1, 0, 0], [0, math.cos(ax), -math.sin(ax)], [0, math.sin(ax), math.cos(ax)]])
+    Ry = np.array([[math.cos(ay), 0, math.sin(ay)], [0, 1, 0], [-math.sin(ay), 0, math.cos(ay)]])
+    Rz = np.array([[math.cos(az), -math.sin(az), 0], [math.sin(az), math.cos(az), 0], [0, 0, 1]])
+    R = Rz @ Ry @ Rx
+    pw, ph = 1.0, H / W                                   # page in metres-ish
+    corners = [(-pw / 2, -ph / 2), (pw / 2, -ph / 2), (pw / 2, ph / 2), (-pw / 2, ph / 2)]
+    t = np.array([-0.03, 0.02, 2.05])
+    out = []
+    for x, y in corners:
+        P = R @ np.array([x, y, 0.0]) + t
+        out.append((round(DW / 2 + f * P[0] / P[2], 1), round(DH / 2 + f * P[1] / P[2], 1)))
+    return out
+quad = project_page()  # TL TR BR BL in desk px
 def homography(src, dst):
     A = []
     for (x, y), (u, v) in zip(src, dst):

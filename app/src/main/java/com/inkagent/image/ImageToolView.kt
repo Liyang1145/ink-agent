@@ -226,7 +226,7 @@ class ImageToolView(ctx: Context, private val base: Bitmap, startMode: String, p
 
     private fun outSizeText(): String {
         if (ImageGeom.isAxisRect(quad)) { val b = ImageGeom.bounds(quad); return "${(b[2] - b[0]).toInt()}×${(b[3] - b[1]).toInt()}" }
-        val s = ImageGeom.warpSize(quad); return "透视矫正 ${s[0]}×${s[1]}"
+        val s = ImageGeom.warpSize(quad, bw, bh); return "透视矫正 ${s[0]}×${s[1]}"
     }
 
     private fun setMode(m: String) {
