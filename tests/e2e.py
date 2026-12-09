@@ -333,7 +333,7 @@ def run_modes(W, H):
     check('expand: panel visible again (TEST_STATE)', st.get('panelVisible') is True, str(st))
 
 def main():
-    if os.environ.get('HONOR') or SCEN == 'text':  # mimic the user's HONOR HEY3: density 2.25
+    if os.environ.get('HONOR') or SCEN in ('text', 'eraser'):  # mimic the user's HONOR HEY3: density 2.25
         adb('shell wm density 360'); time.sleep(3)
     note('wm size: ' + adb('shell wm size').strip().replace('\n', ' | ') + ' density: ' + adb('shell wm density').strip().replace('\n', ' | '))
     adb(f'install -r -g {APK}', check=True, timeout=240)
@@ -376,6 +376,9 @@ def main():
     oy, s = int(H * 0.30), int(H * 0.06)
     if SCEN == 'image':
         safe(run_image_tools, W, H, ex)
+        return finish()
+    if SCEN == 'eraser':
+        safe(run_eraser_perf, W, H, ex)
         return finish()
 
     # ---------------- finger strokes: "x^2 = 4" + a long line for the eraser ----------------
@@ -621,6 +624,7 @@ def main():
     safe(run_typography, ex)
     safe(run_typography2, ex)
     safe(run_image_tools, W, H, ex)
+    safe(run_eraser_perf, W, H, ex)
     return finish()
 
 # v0.6.29: the user's Cramer's-rule answer (Honor tablet photo): step blocks came out at different sizes, the
@@ -1683,6 +1687,111 @@ def run_library(ex):
     cal = [l for l in (log or '').splitlines() if 'calibration' in l]
     note('calibration: ' + (cal[-1] if cal else 'none'))
 
+
+# v0.6.33: user report "橡皮擦在某些位置涂的时候很卡" (Honor tablet, stylus). Benchmark: one page with an AI text block
+# (canvas_write_text → raster picture), an inserted photo and ~800 synthetic pen strokes over everything; the toolbar
+# eraser (stylus) dragged across three regions — ink only, ink over the photo, ink over the AI text — in stroke and area
+# mode, with the v0.6.33 fixes off (eraser_legacy) and on, undoing after each drag. Every drag logs one
+# "eraser perf … p50/p95/max …" line (InkLog → applog + logcat InkAgentTest), parsed here.
+ERASE_TEXT = '\n\n'.join(['**第%d段** 设 $f$ 在 $[a,b]$ 上连续，在 $(a,b)$ 内可导，则存在 $\\xi\\in(a,b)$ 使 $f(b)-f(a)=f\'(\\xi)(b-a)$。这里写一些文字让文本块足够大，用来测试橡皮擦经过 AI 文字时的速度。' % i for i in range(1, 5)])
+
+def hook(extra):
+    adb(f"shell am broadcast -a com.inkagent.TEST_INPUT -p {PKG} {extra}")
+
+def hook_log(key, wait=3):
+    for _ in range(wait * 2):
+        time.sleep(0.5)
+        out = [l for l in adb('logcat -d -s InkAgentTest:I', timeout=30).splitlines() if key in l]
+        if out: return out[-1].split(key, 1)[1].strip()
+    return ''
+
+def perf_lines():
+    return [l.split('eraser perf', 1)[1].strip() for l in adb('logcat -d -s InkAgentTest:I', timeout=30).splitlines() if 'eraser perf' in l]
+
+def pf(line, k):
+    m = re.search(rf'(?:^| ){k}=([\d.]+)', line)
+    return float(m.group(1)) if m else -1.0
+
+def run_eraser_perf(W, H, ex):
+    note('---- v0.6.33 eraser performance (ink / photo / AI text; stroke + area; legacy vs fixed) ----')
+    r0 = exec_tool(ex, 'app_notes', {'action': 'create', 'name': '橡皮性能0633'}); note('eraser note -> ' + r0[:100]); time.sleep(4)
+    wait_ready(ex)
+    r = exec_tool(ex, 'canvas_write_text', {'text': ERASE_TEXT}); note('ai text -> ' + r[:140]); time.sleep(3)
+    wait_ready(ex)
+    f = 'syn_desk.jpg'
+    adb(f'push app/src/test/resources/scan/{f} /data/local/tmp/{f}'); adb(f'shell chmod 644 /data/local/tmp/{f}')
+    adb(f"shell run-as {PKG} cp /data/local/tmp/{f} files/{f}")
+    adb('logcat -c')
+    hook(f'--es note_image {f}'); time.sleep(3)
+    hook('--ei bench_ink 800'); note('bench_ink: ' + hook_log('bench_ink'))
+    time.sleep(4)
+    hook('--ez page_map true'); pm = hook_log('page_map')
+    note('page map: ' + pm[:600])
+    try: m = json.loads(pm)
+    except Exception: m = {}
+    if not m.get('vp'):
+        check('eraser perf: page map', False, pm[:200]); return
+    x0, y0, x1, y1 = m['vp']; pw, ph = m['pageSize']; vx, vy = m.get('viewOnScreen', [0, 0])
+    sx = (x1 - x0) / pw; sy = (y1 - y0) / ph
+    def scr(px, py): return (vx + x0 + px * sx, vy + y0 + py * sy)
+    objs = m.get('objects', [])
+    img = next((o['rect'] for o in objs if o['kind'] == 'image' and (o['rect'][2] - o['rect'][0]) > pw * 0.3), None)
+    txt = next((o['rect'] for o in objs if o['rect'] != img), None)  # the AI text block (a raster picture, or a text box)
+    shot('eraser_bench_page')
+    check('eraser perf: page has the photo, an AI text block and the synthetic ink', img is not None and txt is not None and m.get('items', 0) >= 800, f'objects={objs} items={m.get("items")}')
+    def band(rect):  # a horizontal zigzag across the middle of [rect] (page units), clipped to the visible screen
+        l, t, r_, b = rect; cy = (t + b) / 2; hh = min(40.0, (b - t) / 4)
+        pts = []
+        for i in range(61):
+            px = l + (r_ - l) * (0.08 + 0.84 * i / 60); py = cy + (hh if i % 2 else -hh)
+            X, Y = scr(px, py); pts.append((max(5, min(W - 5, X)), max(5, min(H - 5, Y))))
+        return pts
+    # an ink-only band: the page row farthest from both objects
+    occupied = [o['rect'] for o in objs]
+    best, by = -1, ph * 0.5
+    for k in range(4, 96, 2):
+        yy = ph * k / 100
+        if not (0 < scr(0, yy)[1] < H): continue
+        d = min([min(abs(yy - o[1]), abs(yy - o[3])) if not (o[1] <= yy <= o[3]) else 0 for o in occupied] or [ph])
+        if d > best: best, by = d, yy
+    regions = [('ink', [pw * 0.06, by - 60, pw * 0.94, by + 60]), ('photo', img), ('aitext', txt)]
+    note(f'regions: {regions}')
+    results = {}
+    for mode in ('stroke', 'area'):
+        for legacy in (True, False):
+            hook(f'--ez eraser_legacy {"true" if legacy else "false"}')
+            hook(f'--es eraser {mode}'); time.sleep(1)
+            for name, rect in regions:
+                if not rect: continue
+                n0 = len(perf_lines())
+                gfx_reset()
+                pts = band(rect)
+                stroke(pts)  # stylus, +16 ms per point (≈60 Hz), toolbar eraser armed
+                time.sleep(2.5)
+                gfx_note(f'{mode}/{name}/{"legacy" if legacy else "fixed"}')
+                ls = perf_lines()
+                line = ls[-1] if len(ls) > n0 else ''
+                results[(mode, legacy, name)] = line
+                note(f'ERASER {mode:6s} {"legacy" if legacy else "fixed ":6s} {name:6s} :: {line[:400]}')
+                if mode == 'stroke' and name == 'photo' and not legacy: shot('eraser_after_photo_drag')
+                hook('--ez undo true'); time.sleep(2.5)
+    hook('--ez eraser_legacy false')
+    rows = []
+    for mode in ('stroke', 'area'):
+        for name, _ in regions:
+            a = results.get((mode, True, name), ''); b = results.get((mode, False, name), '')
+            rows.append({'mode': mode, 'region': name,
+                         'legacy': {k: pf(a, k) for k in ('p50', 'p95', 'max', 'sum', 'lift', 'repair', 'content', 'miss', 'decode', 'hits', 'removed', 'ev')},
+                         'fixed': {k: pf(b, k) for k in ('p50', 'p95', 'max', 'sum', 'lift', 'repair', 'content', 'miss', 'decode', 'hits', 'removed', 'ev')},
+                         'legacyLine': a, 'fixedLine': b})
+    json.dump(rows, open(f'{OUT}/eraser_perf.json', 'w'), ensure_ascii=False, indent=1)
+    for row in rows: note(f"ERASER-SUMMARY {row['mode']}/{row['region']}: p95 {row['legacy']['p95']} -> {row['fixed']['p95']} ms, max {row['legacy']['max']} -> {row['fixed']['max']} ms, decodes {row['legacy']['miss']} -> {row['fixed']['miss']}, removed {row['legacy']['removed']}/{row['fixed']['removed']}")
+    got = [r for r in rows if r['fixed']['ev'] > 0]
+    check('eraser perf: every drag logged an "eraser perf" line', len(got) == len(rows) and all(r['legacy']['ev'] > 0 for r in rows), f'{len(got)}/{len(rows)}')
+    check('eraser perf: same ink erased with and without the fixes (behaviour unchanged)', all(r['legacy']['removed'] == r['fixed']['removed'] for r in got), str([(r['mode'], r['region'], r['legacy']['removed'], r['fixed']['removed']) for r in got]))
+    check('eraser perf: pictures not re-decoded per move (fixed: ≤ 2 decodes per drag, first draw at a new size only)', all(r['fixed']['miss'] <= 2 for r in got), str([(r['mode'], r['region'], r['legacy']['miss'], r['fixed']['miss']) for r in got]))
+    pic = [r for r in got if r['region'] in ('photo', 'aitext')]
+    check('eraser perf: over pictures / AI text p95 per move ≤ 16 ms (fixed)', bool(pic) and all(0 <= r['fixed']['p95'] <= 16 for r in pic), str([(r['mode'], r['region'], r['fixed']['p95']) for r in pic]))
 
 def finish():
     open(f'{OUT}/logcat.txt', 'w').write(safe(adb, 'logcat -d -v time') or '')

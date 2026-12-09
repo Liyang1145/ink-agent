@@ -1496,16 +1496,30 @@ class InteractionController(
         eraseSnapshots.clear()
         eraseMarkups.clear()
         mode = PointerMode.ERASE
+        eraseContentPending = false
+        eraseContentAtNs = 0L
+        com.inkagent.EraserPerf.begin(
+            if (areaErase()) "area" else "stroke", eraseHow.ifEmpty { "橡皮工具" }, state.zoom,
+            state.document.pages.sumOf { it.items.size },
+        )
         eraseAt(vx, vy)
     }
 
+    /** v0.6.33: mid-gesture content refreshes are coalesced (see [eraseAt]); true while one is owed. */
+    private var eraseContentPending = false
+    private var eraseContentAtNs = 0L
+
     private fun eraseAt(vx: Double, vy: Double) {
+        val perf = com.inkagent.EraserPerf
+        perf.eventStart()
         eraserCursor = Pt(vx, vy)
         val content = state.viewportToContent(Pt(vx, vy))
         val radius = eraserRadius()
         val eraserBox = Rect(content.x - radius, content.y - radius, radius * 2, radius * 2)
         val area = areaErase()
         var changed = false
+        var pages = 0
+        var near = 0
         val drawable = state.drawablePageRange()
         for (pi in state.document.pages.indices) {
             if (pi !in drawable) continue // a hidden paginated neighbour can't be erased
@@ -1515,19 +1529,58 @@ class InteractionController(
             val local = state.toPageSpace(pi, content)
             val cx = local.x
             val cy = local.y
+            pages++
+            if (perf.active) near += eraserSurroundings(page, cx, cy, radius)
+            val t0 = System.nanoTime()
             val dirty = if (area) eraseAreaFromPage(page, cx, cy, radius)
             else eraseStrokesFromPage(page, cx, cy, radius)
+            val t1 = System.nanoTime()
+            perf.scan(t1 - t0, page.items.size, if (dirty != null) 1 else 0)
             if (dirty != null) {
                 // Repaint only the erased area in place; fall back to a full
                 // rebuild only when the page has no live cache yet.
                 val rect = dirty.outset(REPAIR_PAD)
                 if (!state.repairRegion(page, rect)) state.invalidatePage(page)
+                perf.repair(System.nanoTime() - t1, state.lastRepairPainted, rect.w * rect.h)
                 changed = true
             }
             if (eraseMarkupsFromPage(page, cx, cy, radius)) changed = true
         }
-        if (changed) onContentChanged()
+        if (changed) eraseContentChanged()
         requestRender()
+        perf.eventEnd(pages, near)
+    }
+
+    /**
+     * v0.6.33: the content-changed callback (Editor.refreshContent: contentVersion++ → side-panel
+     * thumbnail re-render, search re-run, flow check, Compose recomposition) used to run on every
+     * erase move that hit ink. Nothing is committed until the pen lifts ([endErase] pushes the undo
+     * step and calls it again), so mid-gesture it is coalesced to at most one call per
+     * [ERASE_CONTENT_EVERY_NS]; the owed one runs at the lift.
+     */
+    private fun eraseContentChanged() {
+        val now = System.nanoTime()
+        if (com.inkagent.EraserPerf.legacy || now - eraseContentAtNs >= ERASE_CONTENT_EVERY_NS) {
+            eraseContentAtNs = now
+            eraseContentPending = false
+            onContentChanged()
+            com.inkagent.EraserPerf.content(System.nanoTime() - now)
+        } else {
+            eraseContentPending = true
+        }
+    }
+
+    /** Diagnostics only: flags pictures / text boxes under the eraser and counts the items whose box it touches. */
+    private fun eraserSurroundings(page: Page, cx: Double, cy: Double, radius: Double): Int {
+        val perf = com.inkagent.EraserPerf
+        var n = 0
+        val p = Pt(cx, cy)
+        for (item in page.items) {
+            if (item.bounds().distanceTo(p) > radius) continue
+            n++
+            if (item is ImageItem) perf.evOverImage = true else if (item is TextItem) perf.evOverText = true
+        }
+        return n
     }
 
     /** Takes off [page]'s text markups the eraser circle touches, when the eraser is set to; true if any. */
@@ -1594,11 +1647,26 @@ class InteractionController(
         return dirty
     }
 
+    /** Strokes this gesture took off (an area erase counts each original it cut or removed).
+     *  v0.6.33: an identity set instead of a scan of the page per snapshot item (was O(n²) at the lift). */
+    private fun erasedCount(): Int {
+        if (!areaErase()) return eraseRemovals.size
+        if (com.inkagent.EraserPerf.legacy) return eraseSnapshots.entries.sumOf { en -> en.value.count { b -> en.key.items.none { it === b } } }
+        var n = 0
+        for ((page, before) in eraseSnapshots) {
+            val now = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CanvasItem, Boolean>(page.items.size * 2))
+            now.addAll(page.items)
+            for (b in before) if (b !in now) n++
+        }
+        return n
+    }
+
     private fun endErase() {
+        val liftNs = System.nanoTime()
         val cmds = ArrayList<Command>()
+        val erasedN = erasedCount()
         run {
-            val n = if (areaErase()) eraseSnapshots.entries.sumOf { en -> en.value.count { b -> en.key.items.none { it === b } } }
-                    else eraseRemovals.size
+            val n = erasedN
             if (n > 0 || eraseMarkups.isNotEmpty()) {
                 com.inkagent.InkLog.removed("erase/$eraseHow/${if (areaErase()) "area" else "stroke"}", n)
                 if (eraseHow != "橡皮工具" && n > 0) onInkRemoved?.invoke(eraseHow, n)
@@ -1620,6 +1688,10 @@ class InteractionController(
             state.document.dirty = true
             onContentChanged()
         }
+        // A coalesced mid-gesture refresh still owed (and no undo step above to carry it).
+        if (eraseContentPending && cmds.isEmpty()) onContentChanged()
+        eraseContentPending = false
+        com.inkagent.EraserPerf.end(erasedN, liftNs)
         eraseRemovals.clear()
         eraseSnapshots.clear()
         eraseMarkups.clear()
@@ -4655,6 +4727,8 @@ class InteractionController(
         /** Padding (content px) added around erased items' bounds when repairing
          *  the cache, to cover stroke anti-aliasing at the dirty-rect edge. */
         const val REPAIR_PAD = 2.0
+        /** v0.6.33: at most one mid-erase content refresh per this many ns (≈ 4 a second). */
+        const val ERASE_CONTENT_EVERY_NS = 250_000_000L
 
         /** Drawn side length (viewport px) of a resize-handle square. */
         const val HANDLE_SIZE = 16.0

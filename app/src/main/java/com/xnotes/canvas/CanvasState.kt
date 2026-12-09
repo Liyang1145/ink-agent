@@ -1385,7 +1385,12 @@ class CanvasState(
      * Returns false when there is no live cache to repair; the caller should then
      * [invalidatePage] for a full rebuild.
      */
+    /** v0.6.33 diagnostics: items the last [repairRegion] repainted (page cache + sharp layer). */
+    var lastRepairPainted = 0
+        private set
+
     fun repairRegion(page: Page, dirtyRect: Rect): Boolean {
+        lastRepairPainted = 0
         repairSharpInk(page, dirtyRect) // erase from the sharp ink layer in place, no re-render
         if (pendingSharp) pendingSharpEdits.add(page to dirtyRect)
         val entry = caches[page] ?: return false
@@ -1398,7 +1403,7 @@ class CanvasState(
         r.clear()
         if (!flowLifted) paintFlow?.invoke(page, r, dirtyRect)
         for (item in page.items) {
-            if (!isLiftedItem(item) && !item.isHighlighterInk() && item.paintBounds().intersects(dirtyRect)) item.paint(r)
+            if (!isLiftedItem(item) && !item.isHighlighterInk() && item.paintBounds().intersects(dirtyRect)) { item.paint(r); lastRepairPainted++ }
         }
         r.restore()
         return true
@@ -1830,7 +1835,7 @@ class CanvasState(
         r.clear()
         if (!flowLifted) paintFlow?.invoke(page, r, dirtyRect)
         for (item in page.items) {
-            if (!isLiftedItem(item) && !item.isHighlighterInk() && item.paintBounds().intersects(dirtyRect)) item.paint(r)
+            if (!isLiftedItem(item) && !item.isHighlighterInk() && item.paintBounds().intersects(dirtyRect)) { item.paint(r); lastRepairPainted++ }
         }
         r.restore()
     }

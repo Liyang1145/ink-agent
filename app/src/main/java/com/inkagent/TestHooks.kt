@@ -82,6 +82,21 @@ class TestHooks(private val activity: Activity, private val agent: () -> AgentCo
         }
         intent.getStringExtra("image_tool")?.let { m -> agent()?.testEditor()?.openSelectedImageTool(m); Log.i(TAG, "TEST_INPUT image_tool $m") }
         intent.getStringExtra("editor_text")?.let { t -> com.inkagent.ui.ImageEditorView.current?.addTextForTest(t, 40f, 40f) }
+        // v0.6.33 eraser benchmark: synthetic ink, arm the eraser, A/B the fixes, report the page map.
+        if (intent.hasExtra("bench_ink")) {
+            val r = agent()?.testEditor()?.testBenchInk(intent.getIntExtra("bench_ink", 400)) ?: "no editor"
+            Log.i(TAG, "TEST_INPUT bench_ink $r")
+        }
+        if (intent.hasExtra("eraser_legacy")) {
+            EraserPerf.legacy = intent.getBooleanExtra("eraser_legacy", false)
+            Log.i(TAG, "TEST_INPUT eraser_legacy ${EraserPerf.legacy}")
+        }
+        intent.getStringExtra("eraser")?.let { m ->
+            agent()?.testEditor()?.testArmEraser(m, intent.getFloatExtra("eraser_width", 0f).toDouble())
+            Log.i(TAG, "TEST_INPUT eraser $m")
+        }
+        if (intent.getBooleanExtra("page_map", false)) Log.i(TAG, "TEST_INPUT page_map " + (agent()?.testEditor()?.testPageMap() ?: "{}"))
+        if (intent.getBooleanExtra("undo", false)) { agent()?.testEditor()?.undo(); Log.i(TAG, "TEST_INPUT undo") }
         val raw = intent.getStringExtra("pts") ?: return
         val pts = raw.split(';').mapNotNull { p ->
             val xy = p.split(',')
@@ -96,12 +111,13 @@ class TestHooks(private val activity: Activity, private val agent: () -> AgentCo
             toolType = if (finger) MotionEvent.TOOL_TYPE_FINGER else MotionEvent.TOOL_TYPE_STYLUS
         })
         val source = if (finger) InputDevice.SOURCE_TOUCHSCREEN else (InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
+        val step = intent.getIntExtra("step_ms", 16).toLong().coerceIn(1L, 100L)
         val down = SystemClock.uptimeMillis() + 5
         // A single point still makes a gesture: DOWN then UP at the same spot.
         val seq = if (pts.size == 1) listOf(pts[0], pts[0]) else pts
         Log.i(TAG, "TEST_INPUT ${seq.size} pts tool=${if (finger) "finger" else "stylus"} first=${seq.first()} last=${seq.last()} decor@${loc[0]},${loc[1]}")
         seq.forEachIndexed { i, (sx, sy) ->
-            val t = down + 16L * i
+            val t = down + step * i
             val action = when (i) {
                 0 -> MotionEvent.ACTION_DOWN
                 seq.lastIndex -> MotionEvent.ACTION_UP

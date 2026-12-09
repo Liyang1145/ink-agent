@@ -6357,6 +6357,76 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     /** The paged note's current page index (0-based) and page count. */
     fun agentCurrentPage(): Int = state.currentPageIndex()
 
+    /**
+     * v0.6.33 e2e (debug hook bench_ink): [n] handwriting-like pen strokes laid in rows over the
+     * current page (short wavy words, deterministic), as one undo step, for the eraser benchmark.
+     * Returns the page-local box they cover.
+     */
+    fun testBenchInk(n: Int, seed: Int = 7): String {
+        val pi = state.currentPageIndex()
+        val page = pageAt(pi) ?: return "no page"
+        val rnd = java.util.Random(seed.toLong())
+        val cfg = controller.configFor(com.xnotes.core.tools.Tool.PEN)
+        val w = page.width; val h = page.height
+        val left = w * 0.06; val right = w * 0.94; val top = h * 0.05; val bottom = h * 0.95
+        val rowH = (bottom - top) / 22.0
+        val wordW = (right - left) / 9.0
+        val out = ArrayList<com.xnotes.core.model.CanvasItem>(n)
+        var k = 0
+        outer@ for (row in 0 until 22) for (col in 0 until 9) for (s in 0 until 4) {
+            if (k >= n) break@outer
+            val x0 = left + col * wordW + s * wordW * 0.22
+            val y0 = top + row * rowH + rowH * 0.5
+            val pts = ArrayList<com.xnotes.core.stroke.Sample>(40)
+            val m = 24 + rnd.nextInt(24)
+            for (i in 0 until m) {
+                val t = i / (m - 1.0)
+                pts += com.xnotes.core.stroke.Sample(
+                    x0 + t * wordW * 0.2 + rnd.nextGaussian() * 0.4,
+                    y0 + Math.sin(t * 9.0 + s) * rowH * 0.28 + rnd.nextGaussian() * 0.4,
+                    0.6, i * 8.0,
+                )
+            }
+            out += com.xnotes.core.model.Stroke(com.xnotes.core.tools.Tool.PEN, cfg, pts)
+            k++
+        }
+        history.push(com.xnotes.core.history.AddItems(page, out).also { it.redo() })
+        state.document.dirty = true
+        state.invalidatePage(page)
+        refreshContent()
+        onRender()
+        return "page=$pi n=${out.size} items=${page.items.size} size=${w.toInt()}x${h.toInt()}"
+    }
+
+    /** v0.6.33 e2e (debug hook eraser): arm the eraser in [mode] (area|stroke) at [width] (content px, 0 = keep). */
+    fun testArmEraser(mode: String, width: Double) {
+        val t = com.xnotes.core.tools.Tool.ERASER
+        var c = controller.configFor(t).copy(eraseMode = if (mode == "area") com.xnotes.core.tools.EraseMode.AREA else com.xnotes.core.tools.EraseMode.STROKE)
+        if (width > 0) c = c.copy(baseWidth = width)
+        controller.setToolConfig(t, c)
+        controller.setTool(t)
+    }
+
+    /** v0.6.33 e2e: the page→screen mapping for the current page (so the test can aim at items). */
+    fun testPageMap(): String {
+        val pi = state.currentPageIndex()
+        val page = pageAt(pi) ?: return "{}"
+        val o = org.json.JSONObject().put("page", pi).put("zoom", state.zoom)
+        val a = state.contentToViewport(state.fromPageSpace(pi, com.xnotes.core.geometry.Pt(0.0, 0.0)))
+        val b = state.contentToViewport(state.fromPageSpace(pi, com.xnotes.core.geometry.Pt(page.width, page.height)))
+        o.put("vp", org.json.JSONArray(listOf(a.x, a.y, b.x, b.y)))
+        val loc = IntArray(2).also { view.getLocationOnScreen(it) }
+        o.put("viewOnScreen", org.json.JSONArray(listOf(loc[0], loc[1])))
+        o.put("pageSize", org.json.JSONArray(listOf(page.width, page.height)))
+        val arr = org.json.JSONArray()
+        for (it in page.items) if (it is ImageItem || it is com.xnotes.core.model.TextItem) {
+            val r = it.bounds()
+            arr.put(org.json.JSONObject().put("kind", if (it is ImageItem) "image" else "text").put("rect", org.json.JSONArray(listOf(r.left, r.top, r.right, r.bottom))))
+        }
+        o.put("objects", arr).put("items", page.items.size)
+        return o.toString()
+    }
+
     /** Canvas layout facts for the agent's app_debug tool. */
     fun agentDebugState(): org.json.JSONObject = org.json.JSONObject()
         .put("noteOpen", noteOpen).put("title", title).put("pages", pageCount)

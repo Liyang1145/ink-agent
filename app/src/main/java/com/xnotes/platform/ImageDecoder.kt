@@ -61,6 +61,45 @@ object ImageDecoder {
         return scaled
     }
 
+    /**
+     * v0.6.33: [decodeSampledFile] for on-screen draws, memoised. A raster picture (an inserted
+     * photo, every AI text block / formula / figure) used to be decoded from disk on *every* draw:
+     * each eraser move whose repaint region touched one decoded it twice on the UI thread (page
+     * cache + sharp layer), which is what made the eraser stutter only near pictures and AI writing.
+     * Keyed by path + file stamp + the exact box asked for, so a hit is the very bitmap a fresh
+     * decode would return (identical pixels). The page/sharp caches built off-thread warm it.
+     * Byte-bounded; entries are never recycled (a draw may still hold one), eviction leaves them
+     * to the GC. Callers must not recycle or mutate the result.
+     */
+    fun decodeForDraw(path: String, maxWidth: Int, maxHeight: Int): Bitmap? {
+        val mw = maxWidth.coerceAtLeast(1)
+        val mh = maxHeight.coerceAtLeast(1)
+        if (isVector(path)) return renderSvg(path, mw, mh)
+        if (com.inkagent.EraserPerf.legacy) {
+            val t = System.nanoTime()
+            return decodeSampledFile(path, mw, mh).also { drawMisses++; drawDecodeNs += System.nanoTime() - t }
+        }
+        val f = File(path)
+        val key = "$path|${f.lastModified()}|${f.length()}|$mw|$mh"
+        rasterDrawCache.get(key)?.let { if (!it.isRecycled) { drawHits++; return it } }
+        val t = System.nanoTime()
+        val bmp = decodeSampledFile(path, mw, mh) ?: return null
+        drawMisses++; drawDecodeNs += System.nanoTime() - t
+        rasterDrawCache.put(key, bmp)
+        return bmp
+    }
+
+    /** Draw-cache counters for the eraser timing line ([com.inkagent.EraserPerf]); approximate across threads. */
+    @Volatile var drawHits = 0L
+    @Volatile var drawMisses = 0L
+    @Volatile var drawDecodeNs = 0L
+
+    private val rasterDrawCache = object : LruCache<String, Bitmap>(
+        ((Runtime.getRuntime().maxMemory() / 6).coerceAtMost(96L shl 20) shr 10).toInt(),
+    ) {
+        override fun sizeOf(key: String, value: Bitmap) = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
     /** True when [path] holds a vector (SVG) source with no native pixel resolution.
      *  Memoized: the sniff opens the file, and a lifted image is re-drawn every frame. */
     fun isVector(path: String): Boolean =

@@ -396,6 +396,16 @@ class CanvasView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (com.inkagent.EraserPerf.active) {
+            val t = System.nanoTime()
+            drawCanvas(canvas)
+            com.inkagent.EraserPerf.onDraw(System.nanoTime() - t)
+        } else {
+            drawCanvas(canvas)
+        }
+    }
+
+    private fun drawCanvas(canvas: Canvas) {
         val st = state ?: return
         canvas.drawColor(st.palette.bg.toArgb())
 
