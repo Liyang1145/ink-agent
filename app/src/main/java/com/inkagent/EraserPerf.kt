@@ -83,7 +83,13 @@ object EraserPerf {
             if (legacy) append(" legacy")
             append(" dur=").append((System.nanoTime() - t0) / 1_000_000).append("ms")
         }
-        InkLog.add(line)
+        // App log (exported with 导出会话日志): every slow gesture, plus one ordinary one a minute as a baseline.
+        val slow = pct(ev, nEv, 0.95) > SLOW_P95_MS || pct(ev, nEv, 1.0) > SLOW_MAX_MS || liftMs > SLOW_MAX_MS
+        val now = android.os.SystemClock.uptimeMillis()
+        if (slow || now - lastLoggedAt > BASELINE_EVERY_MS) {
+            lastLoggedAt = now
+            InkLog.add(if (slow) "$line SLOW" else line)
+        }
         android.util.Log.i("InkAgentTest", line)
         return line
     }
@@ -97,4 +103,8 @@ object EraserPerf {
     }
 
     private const val MAX = 4096
+    private const val SLOW_P95_MS = 16f
+    private const val SLOW_MAX_MS = 50f
+    private const val BASELINE_EVERY_MS = 60_000L
+    private var lastLoggedAt = -BASELINE_EVERY_MS
 }

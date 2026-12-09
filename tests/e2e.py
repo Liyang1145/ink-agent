@@ -1735,26 +1735,35 @@ def run_eraser_perf(W, H, ex):
     sx = (x1 - x0) / pw; sy = (y1 - y0) / ph
     def scr(px, py): return (vx + x0 + px * sx, vy + y0 + py * sy)
     objs = m.get('objects', [])
-    img = next((o['rect'] for o in objs if o['kind'] == 'image' and (o['rect'][2] - o['rect'][0]) > pw * 0.3), None)
-    txt = next((o['rect'] for o in objs if o['rect'] != img), None)  # the AI text block (a raster picture, or a text box)
+    # the AI text block went in first, the photo last (insertion order = z order)
+    pics = [o['rect'] for o in objs if o['kind'] == 'image']
+    txt = pics[0] if len(pics) >= 2 else None
+    img = pics[-1] if pics else None
     shot('eraser_bench_page')
     check('eraser perf: page has the photo, an AI text block and the synthetic ink', img is not None and txt is not None and m.get('items', 0) >= 800, f'objects={objs} items={m.get("items")}')
-    def band(rect):  # a horizontal zigzag across the middle of [rect] (page units), clipped to the visible screen
-        l, t, r_, b = rect; cy = (t + b) / 2; hh = min(40.0, (b - t) / 4)
-        pts = []
+    def band(rect):  # a zigzag along the long side of [rect] (page units), through its middle, clipped to the screen
+        l, t, r_, b = rect; pts = []
+        vert = (b - t) > (r_ - l)
+        cx, cy = (l + r_) / 2, (t + b) / 2
+        hh = min(40.0, ((r_ - l) if vert else (b - t)) / 4)
         for i in range(61):
-            px = l + (r_ - l) * (0.08 + 0.84 * i / 60); py = cy + (hh if i % 2 else -hh)
+            u = 0.08 + 0.84 * i / 60; d = hh if i % 2 else -hh
+            px, py = (cx + d, t + (b - t) * u) if vert else (l + (r_ - l) * u, cy + d)
             X, Y = scr(px, py); pts.append((max(5, min(W - 5, X)), max(5, min(H - 5, Y))))
         return pts
-    # an ink-only band: the page row farthest from both objects
-    occupied = [o['rect'] for o in objs]
-    best, by = -1, ph * 0.5
-    for k in range(4, 96, 2):
-        yy = ph * k / 100
-        if not (0 < scr(0, yy)[1] < H): continue
-        d = min([min(abs(yy - o[1]), abs(yy - o[3])) if not (o[1] <= yy <= o[3]) else 0 for o in occupied] or [ph])
-        if d > best: best, by = d, yy
-    regions = [('ink', [pw * 0.06, by - 60, pw * 0.94, by + 60]), ('photo', img), ('aitext', txt)]
+    # an ink-only box: the largest cell of a grid over the visible part of the page that no picture touches
+    vis_b = min(ph, (H - 10 - vy - y0) / sy)
+    best, ink_rect = 0, None
+    for gx in range(8):
+        for gy in range(8):
+            for gw in range(1, 9 - gx):
+                for gh in range(1, 9 - gy):
+                    c = [pw * gx / 8, vis_b * gy / 8, pw * (gx + gw) / 8, vis_b * (gy + gh) / 8]
+                    if any(not (c[2] <= o[0] or c[0] >= o[2] or c[3] <= o[1] or c[1] >= o[3]) for o in [o['rect'] for o in objs]): continue
+                    a = min(c[2] - c[0], 3 * (c[3] - c[1])) * (c[3] - c[1])
+                    if a > best: best, ink_rect = a, c
+    ink = [ink_rect[0] + 8, ink_rect[1] + 8, ink_rect[2] - 8, ink_rect[3] - 8] if ink_rect else None
+    regions = [('ink', ink), ('photo', img), ('aitext', txt)]
     note(f'regions: {regions}')
     results = {}
     for mode in ('stroke', 'area'):
@@ -1787,6 +1796,7 @@ def run_eraser_perf(W, H, ex):
     json.dump(rows, open(f'{OUT}/eraser_perf.json', 'w'), ensure_ascii=False, indent=1)
     for row in rows: note(f"ERASER-SUMMARY {row['mode']}/{row['region']}: p95 {row['legacy']['p95']} -> {row['fixed']['p95']} ms, max {row['legacy']['max']} -> {row['fixed']['max']} ms, decodes {row['legacy']['miss']} -> {row['fixed']['miss']}, removed {row['legacy']['removed']}/{row['fixed']['removed']}")
     got = [r for r in rows if r['fixed']['ev'] > 0]
+    check('eraser perf: ink-only drag stayed off the pictures', all(pf(r['fixedLine'], 'img') == 0 for r in rows if r['region'] == 'ink'), str([r['fixedLine'][-200:] for r in rows if r['region'] == 'ink']))
     check('eraser perf: every drag logged an "eraser perf" line', len(got) == len(rows) and all(r['legacy']['ev'] > 0 for r in rows), f'{len(got)}/{len(rows)}')
     check('eraser perf: same ink erased with and without the fixes (behaviour unchanged)', all(r['legacy']['removed'] == r['fixed']['removed'] for r in got), str([(r['mode'], r['region'], r['legacy']['removed'], r['fixed']['removed']) for r in got]))
     check('eraser perf: pictures not re-decoded per move (fixed: ≤ 2 decodes per drag, first draw at a new size only)', all(r['fixed']['miss'] <= 2 for r in got), str([(r['mode'], r['region'], r['legacy']['miss'], r['fixed']['miss']) for r in got]))
